@@ -74,6 +74,7 @@ fn memo_diag_adaptive_and_completed() {
                 threads,
                 diag_shortcut: true,
                 log: false,
+                race_candidates: 0,
             };
             let race = solve_race(&p, budget, &options);
             let serial = solve_with(
@@ -93,6 +94,160 @@ fn memo_diag_adaptive_and_completed() {
             support::validate_solution(&p, race.outcome.first_solution.as_ref().unwrap());
         }
     }
+}
+
+#[test]
+fn frontier_width_limits_race_candidates() {
+    for text in [
+        include_str!("../reference/ex1.txt"),
+        include_str!("../reference/ex3.txt"),
+    ] {
+        let p = Puzzle::parse(text).unwrap();
+        let directions = p.directions_by_width();
+        for count in [1, 3, 8] {
+            for threads in [1, 4] {
+                for budget in [1, 2] {
+                    let options = Options {
+                        race_candidates: count,
+                        cut: 25,
+                        memo_bits: 12,
+                        threads,
+                        ..Options::none()
+                    };
+                    let race = solve_race(&p, budget, &options);
+                    assert_eq!(
+                        race.candidates
+                            .iter()
+                            .map(|c| c.direction)
+                            .collect::<Vec<_>>(),
+                        directions[..count]
+                    );
+                    assert!(directions[..count].contains(&race.outcome.direction));
+                    assert_eq!(
+                        race.race_steps,
+                        race.candidates.iter().map(|c| c.steps).sum()
+                    );
+                    let serial = solve_with(
+                        &p,
+                        race.outcome.direction,
+                        &Options {
+                            threads: 1,
+                            ..options
+                        },
+                    );
+                    assert_eq!(race.outcome.solutions, serial.solutions);
+                    if threads == 1 {
+                        assert_eq!(race.outcome.steps, serial.steps);
+                        assert_eq!(race.outcome.memo_hits, serial.memo_hits);
+                        assert_eq!(race.outcome.memo_stores, serial.memo_stores);
+                        assert_eq!(race.outcome.first_solution, serial.first_solution);
+                    }
+                    support::validate_solution(&p, race.outcome.first_solution.as_ref().unwrap());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cli_zero_candidates_preserves_existing_output() {
+    // Captured before candidate filtering was added. Only wall-clock lines vary.
+    let expected = include_str!("fixtures/race_all_candidates.txt");
+    for explicit_zero in [false, true] {
+        let mut actual = String::new();
+        for name in ["ex1", "ex3"] {
+            for budget in ["2", "1"] {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_rowscan_dfs"));
+                command.args([
+                    "--race",
+                    budget,
+                    "--threads",
+                    "1",
+                    "--memo",
+                    "0",
+                    "--answer-json",
+                ]);
+                if explicit_zero {
+                    command.args(["--race-candidates", "0"]);
+                }
+                let output = command
+                    .arg(format!(
+                        "{}/reference/{name}.txt",
+                        env!("CARGO_MANIFEST_DIR")
+                    ))
+                    .output()
+                    .unwrap();
+                assert!(output.status.success());
+                assert!(output.stderr.is_empty());
+                actual.push_str(&format!("{name} budget {budget}\n"));
+                for line in String::from_utf8(output.stdout).unwrap().lines() {
+                    if !["race elapsed:", "total elapsed:", "elapsed:"]
+                        .iter()
+                        .any(|prefix| line.starts_with(prefix))
+                    {
+                        actual.push_str(line);
+                        actual.push('\n');
+                    }
+                }
+            }
+        }
+        assert_eq!(actual.as_bytes(), expected.as_bytes());
+    }
+}
+
+#[test]
+fn cli_race_candidates_validation_and_output() {
+    let bin = env!("CARGO_BIN_EXE_rowscan_dfs");
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/reference/ex3.txt");
+    for args in [
+        vec!["--race-candidates"],
+        vec!["--race", "2", "--race-candidates", "9", file],
+        vec!["--race", "2", "--race-candidates", "-1", file],
+        vec!["--race", "2", "--race-candidates", "bad", file],
+        vec![
+            "--race",
+            "2",
+            "--race-candidates",
+            "18446744073709551616",
+            file,
+        ],
+    ] {
+        let output = Command::new(bin).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(String::from_utf8(output.stderr).unwrap().lines().count(), 1);
+    }
+    for count in ["0", "3"] {
+        let output = Command::new(bin)
+            .args(["--race-candidates", count, file])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(
+            output.stderr,
+            b"rowscan_dfs: --race-candidates requires --race\n"
+        );
+    }
+    let output = Command::new(bin)
+        .args(["--race-candidates", "3", "--race", "2", "--memo", "0", file])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let directions: Vec<u8> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("[race] direction "))
+        .map(|line| line.split_once(':').unwrap().0.parse().unwrap())
+        .collect();
+    let p = Puzzle::parse(include_str!("../reference/ex3.txt")).unwrap();
+    assert_eq!(directions, p.directions_by_width()[..3]);
+    let winner: u8 = text
+        .lines()
+        .find_map(|l| l.strip_prefix("direction: "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(directions.contains(&winner));
 }
 
 #[test]
@@ -150,5 +305,46 @@ fn cli_race_and_overrides() {
                 .join("\n")
         };
         assert_eq!(run(true), run(false));
+    }
+}
+
+#[test]
+fn edge_race_candidates() {
+    use rowscan_dfs::RACE_EDGES;
+    let square = Puzzle::parse(include_str!("../reference/ex3.txt")).unwrap();
+    assert_eq!(square.width, square.height);
+    assert_eq!(square.edge_directions(), [0, 1, 4, 3]);
+    let wide = Puzzle::parse("---\n1.1\n2.2\n---\n").unwrap();
+    assert_eq!(wide.edge_directions(), [1, 5, 3, 7]);
+    for d in wide.edge_directions() {
+        // Rows of the transformed board run along the short side.
+        assert_eq!(wide.transformed(d).width, 2);
+    }
+    let tall = Puzzle::parse("--\n12\n..\n12\n--\n").unwrap();
+    assert_eq!(tall.edge_directions(), [0, 2, 4, 6]);
+    for d in tall.edge_directions() {
+        assert_eq!(tall.transformed(d).width, 2);
+    }
+    for (p, budget) in [(&square, 1), (&square, 2), (&wide, 1), (&tall, 1)] {
+        let options = Options {
+            race_candidates: RACE_EDGES,
+            cut: 25,
+            memo_bits: 12,
+            threads: 2,
+            ..Options::none()
+        };
+        let race = solve_race(p, budget, &options);
+        let raced: Vec<u8> = race.candidates.iter().map(|c| c.direction).collect();
+        assert_eq!(raced, p.edge_directions().to_vec());
+        assert!(raced.contains(&race.outcome.direction));
+        let serial = solve_with(
+            p,
+            race.outcome.direction,
+            &Options {
+                threads: 1,
+                ..options
+            },
+        );
+        assert_eq!(race.outcome.solutions, serial.solutions);
     }
 }

@@ -5,6 +5,7 @@ fn run() -> Result<(), String> {
     let mut direction = None;
     let mut all = false;
     let mut race = None;
+    let mut race_candidates_set = false;
     let mut stats = false;
     let mut answer = false;
     let mut answer_json = false;
@@ -44,6 +45,21 @@ fn run() -> Result<(), String> {
                     return Err("race budget must be a positive integer".into());
                 }
                 race = Some(budget);
+            }
+            "--race-candidates" => {
+                let value = args.next().ok_or("missing race candidate count")?;
+                options.race_candidates = if value == "edges" {
+                    rowscan_dfs::RACE_EDGES
+                } else {
+                    let n: usize = value
+                        .parse()
+                        .map_err(|_| "race candidates must be 0..=8 or edges")?;
+                    if n > 8 {
+                        return Err("race candidates must be 0..=8 or edges".into());
+                    }
+                    n
+                };
+                race_candidates_set = true;
             }
             "--threads" => {
                 options.threads = args
@@ -103,21 +119,25 @@ fn run() -> Result<(), String> {
                 all = true;
             }
             "-h" | "--help" => {
-                println!("rowscan_dfs [--stats] [--threads N] [--log] [--race B] [--direction K|--all-directions] [--cut N] [--memo BITS] [--diag-shortcut] [--answer] [--answer-json] FILE|URL");
+                println!("rowscan_dfs [--stats] [--threads N] [--log] [--race B] [--race-candidates N] [--direction K|--all-directions] [--cut N] [--memo BITS] [--diag-shortcut] [--answer] [--answer-json] FILE|URL");
                 println!("Defaults: --cut 25 --memo 26; 0 disables either. Memo: 2^BITS 8-byte slots (26 = 512 MiB, 28 = 2 GiB), BITS 0..28. Diagonal shortcut defaults off.");
                 println!("Threads default to 1. Parallel first solution is the first published by any worker and may differ from serial order. Directions run sequentially. --log writes steal events to stderr.");
                 println!("--race B races eight directions; 1 adapts from 10000 to 10000000 steps. Explicit direction options skip the race. Race steps sum all candidates; steps include the winner's race work.");
+                println!("--race-candidates N limits --race to the first N directions by row length (short-side rows first), frontier width, then closing rows; 0 (default) races all eight, N must be 0..=8; `edges` races one direction per starting edge, with rows along the short side on non-square boards. Requires --race.");
                 println!("--cubes M --cube-json FILE [--cube-probes P]: split breadth-first with cut enabled and memo ignored. Only direction 0 (default in cube mode) is supported.");
                 return Ok(());
             }
             _ => {
                 if arg.starts_with('-') || file.replace(arg).is_some() {
                     return Err(
-                        "usage: rowscan_dfs [--stats] [--threads N] [--log] [--race B] [--direction K|--all-directions] [--cut N] [--memo BITS] [--diag-shortcut] [--answer] [--answer-json] FILE|URL".into(),
+                        "usage: rowscan_dfs [--stats] [--threads N] [--log] [--race B] [--race-candidates N] [--direction K|--all-directions] [--cut N] [--memo BITS] [--diag-shortcut] [--answer] [--answer-json] FILE|URL".into(),
                     );
                 }
             }
         }
+    }
+    if race_candidates_set && race.is_none() {
+        return Err("--race-candidates requires --race".into());
     }
     if cubes.is_some() != cube_json.is_some() || (cubes.is_none() && cube_probes != 0) {
         return Err("use --cubes M --cube-json FILE together".into());
@@ -127,7 +147,7 @@ fn run() -> Result<(), String> {
             "cube emission supports only --direction 0, without race or all-directions".into(),
         );
     }
-    let file = file.ok_or("usage: rowscan_dfs [--stats] [--threads N] [--log] [--race B] [--direction K|--all-directions] [--cut N] [--memo BITS] [--diag-shortcut] [--answer] [--answer-json] FILE|URL")?;
+    let file = file.ok_or("usage: rowscan_dfs [--stats] [--threads N] [--log] [--race B] [--race-candidates N] [--direction K|--all-directions] [--cut N] [--memo BITS] [--diag-shortcut] [--answer] [--answer-json] FILE|URL")?;
     let (puzzle, values) = if file.starts_with("https://") || file.starts_with("p?") {
         Puzzle::decode_url(&file)?
     } else {

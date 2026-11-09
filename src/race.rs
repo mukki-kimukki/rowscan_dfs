@@ -328,19 +328,26 @@ fn run<C: CutState + Send, const DIAG: bool>(
 ) -> RaceOutcome {
     let start = Instant::now();
     let mut budget = if requested == 1 { 10_000 } else { requested };
+    let directions = if options.race_candidates == 0 {
+        vec![0, 1, 2, 3, 4, 5, 6, 7]
+    } else if options.race_candidates == crate::search::RACE_EDGES {
+        puzzle.edge_directions().to_vec()
+    } else {
+        puzzle.directions_by_width()[..options.race_candidates].to_vec()
+    };
     // Lazy creation bounds concurrent allocations, while paused candidates keep
     // their own tables until selection (at most eight tables in total).
-    let mut candidates: Vec<Option<Candidate<C>>> = (0..8).map(|_| None).collect();
+    let mut candidates: Vec<Option<Candidate<C>>> = directions.iter().map(|_| None).collect();
     loop {
         let next = AtomicUsize::new(0);
         let stop = AtomicBool::new(false);
         let slots: Vec<_> = candidates
             .into_iter()
-            .enumerate()
-            .map(|(d, c)| std::sync::Mutex::new((d as u8, c)))
+            .zip(&directions)
+            .map(|(c, &d)| std::sync::Mutex::new((d, c)))
             .collect();
         std::thread::scope(|scope| {
-            for _ in 0..options.threads.min(8) {
+            for _ in 0..options.threads.min(slots.len()) {
                 let slots = &slots;
                 let next = &next;
                 let stop = &stop;
@@ -349,7 +356,7 @@ fn run<C: CutState + Send, const DIAG: bool>(
                         break;
                     }
                     let index = next.fetch_add(1, Ordering::Relaxed);
-                    if index >= 8 {
+                    if index >= slots.len() {
                         break;
                     }
                     let mut slot = slots[index].lock().unwrap();
@@ -379,11 +386,11 @@ fn run<C: CutState + Send, const DIAG: bool>(
             .collect();
         let reports: Vec<_> = candidates
             .iter()
-            .enumerate()
-            .map(|(d, c)| {
+            .zip(&directions)
+            .map(|(c, &d)| {
                 c.as_ref().map_or(
                     CandidateReport {
-                        direction: d as u8,
+                        direction: d,
                         steps: 0,
                         progress: 0.0,
                         estimated_total: f64::INFINITY,
@@ -400,11 +407,11 @@ fn run<C: CutState + Send, const DIAG: bool>(
     }
     let reports: Vec<_> = candidates
         .iter()
-        .enumerate()
-        .map(|(d, c)| {
+        .zip(&directions)
+        .map(|(c, &d)| {
             c.as_ref().map_or(
                 CandidateReport {
-                    direction: d as u8,
+                    direction: d,
                     steps: 0,
                     progress: 0.0,
                     estimated_total: f64::INFINITY,
@@ -416,7 +423,12 @@ fn run<C: CutState + Send, const DIAG: bool>(
         .collect();
     let chosen = forced.map_or_else(
         || select(&reports, puzzle.recommended_direction()),
-        usize::from,
+        |d| {
+            directions
+                .iter()
+                .position(|&candidate| candidate == d)
+                .unwrap()
+        },
     );
     let winner = candidates[chosen].take().unwrap();
     drop(candidates); // Release every losing table before starting stealing.
@@ -447,11 +459,18 @@ fn run<C: CutState + Send, const DIAG: bool>(
     }
 }
 
-/// Race all eight directions, preserving the winner's search and memo state.
+/// Race directions, preserving the winner's search and memo state.
+/// `race_candidates` limits the race to the first N directions by frontier width;
+/// zero keeps all eight in direction-number order; `RACE_EDGES` races one direction per
+/// starting edge (rows along the short side on non-square boards).
 /// Budget 1 adapts from 10^4 through 10^7; larger budgets are fixed step caps.
-/// `outcome.steps` includes the winner's race steps; `race_steps` includes all eight.
+/// `outcome.steps` includes the winner's race steps; `race_steps` sums raced candidates.
 pub fn solve_race(puzzle: &Puzzle, budget: u64, options: &Options) -> RaceOutcome {
     assert!(budget >= 1, "race budget must be positive");
+    assert!(
+        options.race_candidates <= 8 || options.race_candidates == crate::search::RACE_EDGES,
+        "race candidates must be 0..=8 or RACE_EDGES"
+    );
     assert!(options.memo_bits <= 28);
     assert!((1..=256).contains(&options.threads));
     assert!((1..=64).contains(&puzzle.width) && (1..=64).contains(&puzzle.height));

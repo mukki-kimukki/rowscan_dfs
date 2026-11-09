@@ -7,9 +7,12 @@ pub use search::BrowserSearch;
 pub mod stats;
 pub use search::cubes;
 pub use search::{
-    estimate_cube_progress, generate_cubes, solve_cube_budget, Cube, CubeOutcome, CubeProgress, CubeSplit,
+    estimate_cube_progress, generate_cubes, solve_cube_budget, Cube, CubeOutcome, CubeProgress,
+    CubeSplit,
 };
-pub use search::{solve, solve_race, solve_with, CandidateReport, Options, Outcome, RaceOutcome};
+pub use search::{
+    solve, solve_race, solve_with, CandidateReport, Options, Outcome, RaceOutcome, RACE_EDGES,
+};
 
 /// Immutable, unpadded input. Clue values are dense pair numbers, zero is blank.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,6 +131,54 @@ impl Puzzle {
         }
     }
 
+    /// Sum of open pairs over row cuts, then sum of zero-based closing clue rows.
+    pub fn frontier_width(&self, direction: u8) -> (u64, u64) {
+        let p = self.transformed(direction);
+        let mut first_rows = vec![None; p.pairs + 1];
+        let (mut width, mut closing_rows) = (0, 0);
+        for (c, &v) in p.cells.iter().enumerate() {
+            if v == 0 {
+                continue;
+            }
+            let row = (c / p.width) as u64;
+            if let Some(first) = first_rows[v as usize] {
+                // A pair crosses exactly one cut per row between its clues.
+                width += row - first;
+                closing_rows += row;
+            } else {
+                first_rows[v as usize] = Some(row);
+            }
+        }
+        (width, closing_rows)
+    }
+
+    /// One direction per starting edge, with rows along the short side on non-square boards.
+    ///
+    /// Square boards race the four starting edges (top 0, left 1, bottom 4, right 3); the
+    /// in-row order matters little there. On a non-square board the row-scan state is a row of
+    /// the transformed board, so only the four directions whose rows run along the short side are
+    /// kept (both short edges, both in-row orders).
+    pub fn edge_directions(&self) -> [u8; 4] {
+        use std::cmp::Ordering::*;
+        match self.width.cmp(&self.height) {
+            Equal => [0, 1, 4, 3],
+            Greater => [1, 5, 3, 7],
+            Less => [0, 2, 4, 6],
+        }
+    }
+
+    /// Directions ordered by row length, frontier width, closing rows, then direction number.
+    ///
+    /// The row length (width of the transformed board) comes first: the row-scan state is one
+    /// row, so on a non-square board the directions whose rows run along the short side go first.
+    /// On a square board every direction has the same row length and the order is by width.
+    pub fn directions_by_width(&self) -> [u8; 8] {
+        let mut directions = [0, 1, 2, 3, 4, 5, 6, 7];
+        let row = |d: u8| if d & 1 != 0 { self.height } else { self.width };
+        directions.sort_by_cached_key(|&d| (row(d), self.frontier_width(d), d));
+        directions
+    }
+
     pub fn recommended_direction(&self) -> u8 {
         // H1: heuristic; the strict improvement keeps the earliest exact tie.
         let mut sx = 0;
@@ -197,5 +248,35 @@ mod input_tests {
         }
         assert_eq!(q.transformed(1).width, 2);
         assert_eq!(q.transformed(6).cells, vec![1, 0, 0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn frontier_width_profiles() {
+        let p = Puzzle::parse("----\n1..2\n.3.2\n13..\n----\n").unwrap();
+        // Direction 0: open-pair counts [2, 2], closing rows [2, 1, 2].
+        assert_eq!(p.frontier_width(0), (4, 5));
+        // Direction 1: all pairs share a row, closing rows [0, 3, 1].
+        assert_eq!(p.frontier_width(1), (0, 4));
+        // Direction 3 reverses those rows: closing rows [3, 0, 2].
+        assert_eq!(p.frontier_width(3), (0, 5));
+        let row = Puzzle::parse("---\n1.1\n---\n").unwrap();
+        assert_eq!(row.frontier_width(0), (0, 0));
+        assert_eq!(row.frontier_width(1), (2, 2));
+    }
+
+    #[test]
+    fn directions_by_width_order_and_ties() {
+        let p = Puzzle::parse("----\n1..2\n.3.2\n13..\n----\n").unwrap();
+        assert_eq!(p.directions_by_width(), [1, 5, 3, 7, 0, 2, 4, 6]);
+        let symmetric = Puzzle::parse("--\n1.\n.1\n--\n").unwrap();
+        for d in 0..8 {
+            assert_eq!(symmetric.frontier_width(d), (1, 1));
+        }
+        assert_eq!(symmetric.directions_by_width(), [0, 1, 2, 3, 4, 5, 6, 7]);
+        // 6x2: long rows have no open pairs, but short rows (transposed) still come first.
+        let wide = Puzzle::parse("------\n1....1\n2....2\n------\n").unwrap();
+        assert_eq!(wide.frontier_width(0).0, 0);
+        assert_eq!(wide.frontier_width(1).0, 10);
+        assert!(wide.directions_by_width()[..4].iter().all(|d| d & 1 == 1));
     }
 }

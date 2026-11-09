@@ -22,7 +22,14 @@ pub struct Options {
     pub threads: usize,
     /// Write work-stealing events to stderr.
     pub log: bool,
+    /// Race the first N directions by frontier width; zero races all eight;
+    /// [`RACE_EDGES`] races [`crate::Puzzle::edge_directions`].
+    pub race_candidates: usize,
 }
+
+/// `Options::race_candidates` value that races one direction per starting edge
+/// (short-side rows on non-square boards); see [`crate::Puzzle::edge_directions`].
+pub const RACE_EDGES: usize = 9;
 
 impl Options {
     pub const fn none() -> Self {
@@ -32,6 +39,7 @@ impl Options {
             memo_bits: 0,
             threads: 1,
             log: false,
+            race_candidates: 0,
         }
     }
 }
@@ -43,6 +51,7 @@ impl Default for Options {
             memo_bits: 26,
             threads: 1,
             log: false,
+            race_candidates: 0,
         }
     }
 }
@@ -258,7 +267,8 @@ mod race;
 #[path = "wide.rs"]
 mod wide;
 pub use cubes::{
-    estimate_cube_progress, generate_cubes, solve_cube_budget, Cube, CubeOutcome, CubeProgress, CubeSplit,
+    estimate_cube_progress, generate_cubes, solve_cube_budget, Cube, CubeOutcome, CubeProgress,
+    CubeSplit,
 };
 #[cfg(feature = "browser")]
 pub use race::browser::BrowserSearch;

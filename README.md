@@ -63,7 +63,8 @@ a scan direction chosen automatically by the clue-position heuristic.
 | `--memo BITS` | Cache exhausted failed subtrees in 2^BITS 8-byte slots; 0 disables; range 0–28. Default 26 = 512 MiB; 28 = 2 GiB. Workers in one direction share a table. |
 | `--diag-shortcut` | Enable stricter diagonal canonicalization. Preserves existence and first-solution empty-cell semantics; counts may decrease. |
 | `--threads N` | Use 1–256 threads with cooperative work stealing; default 1. |
-| `--race B` | Probe eight directions and continue the selected state. B=1 adapts from 10,000 to 10,000,000 steps per direction; B>1 is a fixed cap. Explicit direction options bypass racing. |
+| `--race B` | Probe eight directions by default and continue the selected state. B=1 adapts from 10,000 to 10,000,000 steps per direction; B>1 is a fixed cap. Explicit direction options bypass racing. |
+| `--race-candidates N` | Race only the first N directions ordered by row length (short-side rows first), then the sum of open pairs over row cuts, then the sum of closing clue rows, then direction number. Range 0–8; default 0 races all eight in direction-number order. `edges` races one direction per starting edge: on a square board top 0, left 1, bottom 4, right 3; on a non-square board the four directions whose rows run along the short side. Requires `--race B`; the recommended direction is not added automatically. |
 | `--answer` | Print original numeric clues and box-drawing links for the first solution. |
 | `--answer-json` | Print `{"width":W,"height":H,"links":[...]}` in the original orientation. |
 | `--log` | Write per-steal and per-worker records to stderr. |
@@ -123,6 +124,12 @@ assert!(raced.outcome.solutions > 0);
 returns a `RaceOutcome` containing the selected `Outcome`, candidate reports,
 budget, total probe steps, and probe/continuation/total seconds. Fixed-direction
 calls require a direction in 0–7.
+`Options::race_candidates` (default 0) limits `solve_race` to the first N entries
+of `Puzzle::directions_by_width()`, which orders directions by row length (rows
+along the short side first on non-square boards), then by
+`Puzzle::frontier_width(direction)`: the sum of open pairs over row cuts and the
+sum of zero-based closing clue rows. `RACE_EDGES` races
+`Puzzle::edge_directions()` instead.
 
 `Puzzle::from_url` returns a puzzle with dense pair IDs;
 `Puzzle::decode_url` also returns the original numeric labels indexed by dense

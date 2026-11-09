@@ -122,7 +122,8 @@ fn defaults_and_cli_memo_validation() {
             memo_bits: 26,
             diag_shortcut: false,
             threads: 1,
-            log: false
+            log: false,
+            race_candidates: 0,
         }
     );
     let p = Puzzle::parse("---\n1.1\n---\n").unwrap();
