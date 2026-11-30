@@ -135,6 +135,8 @@ macro_rules! propagate_optional {
 
 // One search body keeps branch ordering identical in the plain and memo loops.
 // Keep the plain signature and local result layout stable for hot-loop code generation.
+// The publish hook sees the first answer. The optional found hook sees every
+// accepted answer, with its local count already incremented.
 macro_rules! search_loop {
     ($self:ident, $out:ident, $DIAG:ident, $good:ident, $original:ident,
      $observe:block, $retreat:block, $finish:block) => {{
@@ -156,7 +158,7 @@ macro_rules! search_loop {
     }};
     ($self:ident, $out:ident, $DIAG:ident, $good:ident, $original:ident,
      $start:block, $at_floor:block, $publish:block,
-     $observe:block, $retreat:block, $finish:block) => {{
+     $observe:block, $retreat:block, $finish:block $(; $found:block)?) => {{
         search_loop!(
             $self, $out, $DIAG, $good, $original,
             $start, $at_floor, $publish, $observe, $retreat, $finish, {},
@@ -166,12 +168,12 @@ macro_rules! search_loop {
                 #[cfg(feature = "stats")]
                 { $out.stats = $self.stats; }
                 return $out;
-            }, {}
+            }, {} $(; $found)?
         )
     }};
     ($self:ident, $out:ident, $DIAG:ident, $good:ident, $original:ident,
      $start:block, $at_floor:block, $publish:block,
-     $observe:block, $retreat:block, $finish:block, $pause:block, $complete:block, $pause_alt:block) => {{
+     $observe:block, $retreat:block, $finish:block, $pause:block, $complete:block, $pause_alt:block $(; $found:block)?) => {{
         let mut $good: bool;
         $start
         loop {
@@ -185,7 +187,7 @@ macro_rules! search_loop {
                         $self.stats.rows[D4_RULE].evaluations += 1;
                     }
                     let orphan = $self.has_anonymous_lines();
-                    if !orphan {
+                    if !orphan && (!C::CONSTRAINED || $self.required_cells_used()) {
                         $out.solutions += 1;
                         if $out.first_solution.is_none() {
                             $out.first_solution_has_empty =
@@ -196,6 +198,7 @@ macro_rules! search_loop {
                             $out.first_solution = Some($self.original_solution($out.direction, $original));
                             $publish
                         }
+                        $($found)?
                     } else {
                         $self.reject_solution();
                         $self.contradictions += 1;
@@ -262,6 +265,9 @@ macro_rules! search_loop {
 pub mod cubes;
 #[path = "parallel.rs"]
 mod parallel;
+#[path = "query.rs"]
+mod query;
+pub use query::{solve_query, solve_race_query, SolutionQuery};
 #[path = "race.rs"]
 mod race;
 #[path = "wide.rs"]
@@ -289,6 +295,13 @@ struct Shared {
 trait CutState: Clone {
     const ENABLED: bool;
     const WIDE: bool = false;
+    const CONSTRAINED: bool = false;
+    fn required(&self) -> &[bool] {
+        &[]
+    }
+    fn required_mut(&mut self) -> &mut [bool] {
+        &mut []
+    }
     fn new(p: &Puzzle) -> Self;
     fn data(&self) -> &CutCapacity;
     fn data_mut(&mut self) -> &mut CutCapacity;
@@ -364,7 +377,7 @@ struct Choice {
     taken: u8,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Outcome {
     pub direction: u8,
     pub steps: u64,
@@ -383,8 +396,36 @@ pub struct Outcome {
     pub first_solution_has_empty: Option<bool>,
     /// Line masks in the ORIGINAL input orientation, one byte per interior cell.
     pub first_solution: Option<Vec<u8>>,
+    /// True when the search exhausted the selected direction.
+    pub complete: bool,
+    /// First accepted witness differing from the supplied original-board masks.
+    pub different_solution: Option<Vec<u8>>,
     #[cfg(feature = "stats")]
     pub stats: Stats,
+}
+
+impl Default for Outcome {
+    fn default() -> Self {
+        Self {
+            direction: 0,
+            steps: 0,
+            contradictions: 0,
+            memo_hits: 0,
+            memo_stores: 0,
+            memo_slots: 0,
+            threads: 0,
+            steals: 0,
+            cpu: 0.0,
+            clone_seconds: 0.0,
+            solutions: 0,
+            first_solution_has_empty: None,
+            first_solution: None,
+            complete: true,
+            different_solution: None,
+            #[cfg(feature = "stats")]
+            stats: Stats::default(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -418,23 +459,27 @@ impl From<SearchOutcome> for Outcome {
 }
 
 impl Shared {
-    fn new(p: &Puzzle) -> Self {
+    fn new<C: CutState>(p: &Puzzle) -> Self {
         let stride = p.width + 2;
         let n = stride * (p.height + 2);
+        let shortcut_cells = if C::CONSTRAINED { 0 } else { n };
         let mut s = Self {
             width: p.width,
             height: p.height,
             stride,
             offsets: [-(stride as isize), 1, stride as isize, -1],
             clue: vec![WALL; n],
-            wedge: vec![[0; 4]; n],
-            southeast: vec![false; n],
-            southwest: vec![false; n],
+            wedge: vec![[0; 4]; shortcut_cells],
+            southeast: vec![false; shortcut_cells],
+            southwest: vec![false; shortcut_cells],
         };
         for y in 1..=p.height {
             for x in 1..=p.width {
                 s.clue[y * stride + x] = p.cells[(y - 1) * p.width + x - 1];
             }
+        }
+        if C::CONSTRAINED {
+            return s;
         }
         // Precompute corner-rule coordinates, preserving the slot-8 exterior asymmetry.
         for y in 1..=p.height {
@@ -534,7 +579,7 @@ impl Shared {
 
 impl<C: CutState> Board<C> {
     fn new(p: &Puzzle) -> Self {
-        let shared = Arc::new(Shared::new(p));
+        let shared = Arc::new(Shared::new::<C>(p));
         let n = shared.clue.len();
         let mut b = Self {
             offsets: shared.offsets,
@@ -882,10 +927,10 @@ impl<C: CutState> Board<C> {
                 self.stats.current = previous;
             }
         }
-        if c_one {
+        if !C::CONSTRAINED && c_one {
             self.segment_incident(c, d);
         }
-        if q_one {
+        if !C::CONSTRAINED && q_one {
             self.segment_incident(q, opposite(d));
         }
         if !self.consistent {
@@ -907,8 +952,10 @@ impl<C: CutState> Board<C> {
         if !self.consistent {
             return;
         }
-        self.corner_at(c);
-        self.corner_at(q);
+        if !C::CONSTRAINED {
+            self.corner_at(c);
+            self.corner_at(q);
+        }
     }
     fn saturate_inserted(&mut self, c: usize) {
         // Before insertion, every saturated vertex has no free edges. Thus a
@@ -1024,15 +1071,17 @@ impl<C: CutState> Board<C> {
             // W2 and W3 inspect the same neighbors; retain the wall directions
             // while checking W2 so claiming q does not require a second scan.
             let mut walls = 0u8;
-            for side in 0..4 {
-                let n = self.neighbor(q, side);
-                let v = self.state(n);
-                if n != c && v & 0x2ff == (id & 255) | INSIDE {
-                    self.fail_site(7);
-                    return;
-                }
-                if v == WALL {
-                    walls |= bit(side);
+            if !C::CONSTRAINED {
+                for side in 0..4 {
+                    let n = self.neighbor(q, side);
+                    let v = self.state(n);
+                    if n != c && v & 0x2ff == (id & 255) | INSIDE {
+                        self.fail_site(7);
+                        return;
+                    }
+                    if v == WALL {
+                        walls |= bit(side);
+                    }
                 }
             }
             let forward = (self.edges(q) & 15) & !bit(opposite(d));
@@ -1077,7 +1126,10 @@ impl<C: CutState> Board<C> {
         if self.state(c) == WALL {
             return;
         }
-        if self.state(c) != 0 || self.edges(c) & 15 != 0 {
+        if self.state(c) != 0
+            || self.edges(c) & 15 != 0
+            || (C::CONSTRAINED && self.pruning.required()[c])
+        {
             self.fail_site(10);
             return;
         }
@@ -1093,23 +1145,25 @@ impl<C: CutState> Board<C> {
             }
         }
         // W4: K. Check both axes after making c unused; the first unknown stops.
-        for d in [U, R] {
-            let mut a = self.neighbor(c, d);
-            let mut b = self.neighbor(c, opposite(d));
-            while self.shared.clue[a] != WALL && self.state(a) == WALL {
-                a = self.neighbor(a, d);
-            }
-            while self.shared.clue[b] != WALL && self.state(b) == WALL {
-                b = self.neighbor(b, opposite(d));
-            }
-            if self.state(a) != 0
-                && self.state(b) != 0
-                && self.state(a) != WALL
-                && self.state(b) != WALL
-                && self.state(a) & 255 == self.state(b) & 255
-            {
-                self.fail_site(11);
-                return;
+        if !C::CONSTRAINED {
+            for d in [U, R] {
+                let mut a = self.neighbor(c, d);
+                let mut b = self.neighbor(c, opposite(d));
+                while self.shared.clue[a] != WALL && self.state(a) == WALL {
+                    a = self.neighbor(a, d);
+                }
+                while self.shared.clue[b] != WALL && self.state(b) == WALL {
+                    b = self.neighbor(b, opposite(d));
+                }
+                if self.state(a) != 0
+                    && self.state(b) != 0
+                    && self.state(a) != WALL
+                    && self.state(b) != WALL
+                    && self.state(a) & 255 == self.state(b) & 255
+                {
+                    self.fail_site(11);
+                    return;
+                }
             }
         }
         // D: isolation of an unused vertex is mandatory.
@@ -1237,6 +1291,10 @@ impl<C: CutState> Board<C> {
     // Keep this dispatch table in the hot loop; specialization otherwise outlines it.
     #[inline(always)]
     fn zero_cell(&mut self, c: usize) {
+        if C::CONSTRAINED {
+            self.constrained_zero_cell(c);
+            return;
+        }
         let u = self.state(self.neighbor(c, U));
         let r = self.state(self.neighbor(c, R));
         let d = self.state(self.neighbor(c, D));
@@ -1411,6 +1469,10 @@ impl<C: CutState> Board<C> {
             // forced direction. Earlier non-Line sides are all NoLine, so
             // only a blocked same-value E1 join can act before that direction.
             let d = f.trailing_zeros() as usize;
+            if C::CONSTRAINED {
+                self.set_line(c, d);
+                return;
+            }
             let id = self.state(c) & 255;
             let mut earlier = (bit(d) - 1) & !(self.edges(c) & 15);
             while earlier != 0 {
@@ -1452,7 +1514,7 @@ impl<C: CutState> Board<C> {
             let q = self.neighbor(c, side);
             let v = self.state(q);
             // E1: K. A blocked direct join is a contradiction as well.
-            if v & 255 == id & 255 || forced == Some(side) {
+            if (!C::CONSTRAINED && v & 255 == id & 255) || forced == Some(side) {
                 self.set_line(c, side);
                 return;
             }
@@ -1461,7 +1523,12 @@ impl<C: CutState> Board<C> {
             }
             // E2: D. Occupied vertices other than the mate cannot accept a line.
             if v != 0 {
-                self.set_noline(c, side);
+                if !C::CONSTRAINED || v != (id ^ 256) {
+                    self.set_noline(c, side);
+                }
+                continue;
+            }
+            if C::CONSTRAINED {
                 continue;
             }
             // E3: K. Anticipate W2 before extending into the adjacent blank.
@@ -1569,7 +1636,7 @@ impl<C: CutState> Board<C> {
         self.regions()
     }
     fn regions(&mut self) -> bool {
-        if C::WIDE {
+        if C::WIDE || (C::CONSTRAINED && self.done.len() > 64) {
             return self.regions_wide();
         }
         if self.remaining < 2 {
@@ -2004,10 +2071,12 @@ impl<C: CutState> Board<C> {
                     self.stats.choice_edge = true;
                 }
                 self.set_line(c, R);
-                let right = self.neighbor(c, R);
-                let down = self.neighbor(c, D);
-                self.set_noline(right, D);
-                self.set_noline(down, R);
+                if !C::CONSTRAINED {
+                    let right = self.neighbor(c, R);
+                    let down = self.neighbor(c, D);
+                    self.set_noline(right, D);
+                    self.set_noline(down, R);
+                }
                 self.set_line(c, D);
             }
         } else {
@@ -2140,9 +2209,7 @@ impl<C: CutState> Board<C> {
         let mut result = vec![0; p.width * p.height];
         for y in 0..p.height {
             for x in 0..p.width {
-                let xx = if k & 2 != 0 { p.width - 1 - x } else { x };
-                let yy = if k & 4 != 0 { p.height - 1 - y } else { y };
-                let (tx, ty) = if k & 1 != 0 { (yy, xx) } else { (xx, yy) };
+                let (tx, ty) = p.transform_xy((x, y), k);
                 let e = self.edges((ty + 1) * self.shared.stride + tx + 1) & 15;
                 for d in 0..4 {
                     let mut td = d;
@@ -2189,19 +2256,23 @@ pub fn solve(puzzle: &Puzzle, direction: u8) -> Outcome {
     solve_with(puzzle, direction, &Options::default())
 }
 
-pub fn solve_with(puzzle: &Puzzle, direction: u8, options: &Options) -> Outcome {
+fn validate_search(puzzle: &Puzzle, options: &Options) {
     assert!(options.memo_bits <= 28, "memo bits must be 0..=28");
     assert!(
         (1..=256).contains(&options.threads),
         "threads must be 1..=256"
     );
+    assert!((1..=64).contains(&puzzle.width) && (1..=64).contains(&puzzle.height));
+    assert!((1..=254).contains(&puzzle.pairs));
+    assert_eq!(puzzle.cells.len(), puzzle.width * puzzle.height);
+}
+
+pub fn solve_with(puzzle: &Puzzle, direction: u8, options: &Options) -> Outcome {
     if *options == Options::none() {
         return solve_none(puzzle, direction);
     }
     assert!(direction < 8);
-    assert!((1..=64).contains(&puzzle.width) && (1..=64).contains(&puzzle.height));
-    assert!((1..=254).contains(&puzzle.pairs));
-    assert_eq!(puzzle.cells.len(), puzzle.width * puzzle.height);
+    validate_search(puzzle, options);
     let p = puzzle.transformed(direction);
     // Specialize once at entry. Disabled checks and counter updates disappear.
     #[cfg_attr(target_arch = "x86_64", inline(never))]

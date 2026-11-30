@@ -1,5 +1,25 @@
-use rowscan_dfs::{solve, solve_race, solve_with, Options, Puzzle};
+use rowscan_dfs::{solve_query, solve_race_query, Options, Puzzle, SolutionQuery};
 use std::{env, fs, process, time::Instant};
+
+const USAGE: &str = "rowscan_dfs [--stats] [--threads N] [--log] [--race B] [--race-candidates N] [--direction K|--all-directions] [--cut N] [--memo BITS] [--diag-shortcut] [--max-solutions N] [--known-solution FILE] [--forbid-edge x1,y1,x2,y2] [--require-used x,y] [--answer] [--answer-json] FILE|URL";
+
+fn coordinates<const N: usize>(value: &str, option: &str) -> Result<[usize; N], String> {
+    let error = || format!("{option} expects {N} comma-separated nonnegative coordinates");
+    let mut parts = value.split(',');
+    let mut result = [0; N];
+    for coordinate in &mut result {
+        *coordinate = parts
+            .next()
+            .ok_or_else(error)?
+            .parse()
+            .map_err(|_| error())?;
+    }
+    if parts.next().is_some() {
+        return Err(error());
+    }
+    Ok(result)
+}
+
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
     let mut direction = None;
@@ -14,8 +34,33 @@ fn run() -> Result<(), String> {
     let mut cube_probes = 0usize;
     let mut file = None;
     let mut options = Options::default();
+    let mut query = SolutionQuery::default();
+    let mut known_file = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--max-solutions" => {
+                let max = args
+                    .next()
+                    .ok_or("missing solution limit")?
+                    .parse::<u64>()
+                    .map_err(|_| "max-solutions must be a positive integer")?;
+                if max == 0 {
+                    return Err("max-solutions must be a positive integer".into());
+                }
+                query.max_solutions = Some(max);
+            }
+            "--known-solution" => {
+                known_file = Some(args.next().ok_or("missing known solution file")?)
+            }
+            "--forbid-edge" => {
+                let [x1, y1, x2, y2] =
+                    coordinates(&args.next().ok_or("missing forbidden edge")?, &arg)?;
+                query.forbid_edges.push(((x1, y1), (x2, y2)));
+            }
+            "--require-used" => {
+                let [x, y] = coordinates(&args.next().ok_or("missing required cell")?, &arg)?;
+                query.require_used.push((x, y));
+            }
             "--cubes" => {
                 let n = args
                     .next()
@@ -119,7 +164,9 @@ fn run() -> Result<(), String> {
                 all = true;
             }
             "-h" | "--help" => {
-                println!("rowscan_dfs [--stats] [--threads N] [--log] [--race B] [--race-candidates N] [--direction K|--all-directions] [--cut N] [--memo BITS] [--diag-shortcut] [--answer] [--answer-json] FILE|URL");
+                println!("{USAGE}");
+                println!("--max-solutions N stops at the Nth solution. --known-solution FILE stops at a differing answer (answer JSON).");
+                println!("--forbid-edge and --require-used accept zero-based original (x,y) coordinates and may be repeated. These constraints use raw paths with shortcut rules and memo disabled.");
                 println!("Defaults: --cut 25 --memo 26; 0 disables either. Memo: 2^BITS 8-byte slots (26 = 512 MiB, 28 = 2 GiB), BITS 0..28. Diagonal shortcut defaults off.");
                 println!("Threads default to 1. Parallel first solution is the first published by any worker and may differ from serial order. Directions run sequentially. --log writes steal events to stderr.");
                 println!("--race B races eight directions; 1 adapts from 10000 to 10000000 steps. Explicit direction options skip the race. Race steps sum all candidates; steps include the winner's race work.");
@@ -129,9 +176,7 @@ fn run() -> Result<(), String> {
             }
             _ => {
                 if arg.starts_with('-') || file.replace(arg).is_some() {
-                    return Err(
-                        "usage: rowscan_dfs [--stats] [--threads N] [--log] [--race B] [--race-candidates N] [--direction K|--all-directions] [--cut N] [--memo BITS] [--diag-shortcut] [--answer] [--answer-json] FILE|URL".into(),
-                    );
+                    return Err(format!("usage: {USAGE}"));
                 }
             }
         }
@@ -147,7 +192,10 @@ fn run() -> Result<(), String> {
             "cube emission supports only --direction 0, without race or all-directions".into(),
         );
     }
-    let file = file.ok_or("usage: rowscan_dfs [--stats] [--threads N] [--log] [--race B] [--race-candidates N] [--direction K|--all-directions] [--cut N] [--memo BITS] [--diag-shortcut] [--answer] [--answer-json] FILE|URL")?;
+    if cubes.is_some() && (known_file.is_some() || !query.is_empty()) {
+        return Err("solution queries apply to solving a board, not cube emission".into());
+    }
+    let file = file.ok_or_else(|| format!("usage: {USAGE}"))?;
     let (puzzle, values) = if file.starts_with("https://") || file.starts_with("p?") {
         Puzzle::decode_url(&file)?
     } else {
@@ -181,6 +229,17 @@ fn run() -> Result<(), String> {
         println!("cube solutions: {}", split.solutions_while_splitting);
         return Ok(());
     }
+    if !query.is_empty() {
+        query.validate(&puzzle)?;
+    }
+    if let Some(path) = known_file {
+        let text = fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+        query.known_solution = Some(
+            puzzle
+                .parse_answer_json(&text)
+                .map_err(|e| format!("{path}: {e}"))?,
+        );
+    }
     let recommended = puzzle.recommended_direction();
     println!("recommended direction: {recommended}");
     let directions: Vec<_> = if all {
@@ -192,7 +251,8 @@ fn run() -> Result<(), String> {
         let start = Instant::now();
         let raced = race
             .filter(|_| !all && direction.is_none())
-            .map(|budget| solve_race(&puzzle, budget, &options));
+            .map(|budget| solve_race_query(&puzzle, budget, &options, &query))
+            .transpose()?;
         if let Some(ref race) = raced {
             for candidate in &race.candidates {
                 println!(
@@ -222,15 +282,26 @@ fn run() -> Result<(), String> {
         let continuation = raced.as_ref().map(|r| r.continuation_seconds);
         let result = if let Some(race) = raced {
             race.outcome
-        } else if options == Options::default() {
-            solve(&puzzle, k)
         } else {
-            solve_with(&puzzle, k, &options)
+            solve_query(&puzzle, k, &options, &query)?
         };
         let elapsed = continuation.unwrap_or_else(|| start.elapsed().as_secs_f64());
         let k = result.direction;
         println!("direction: {k}\nsteps: {}\nsolutions: {}\nfirst-solution-has-empty: {}\nelapsed: {:.6} s",result.steps,result.solutions,
             match result.first_solution_has_empty {Some(true)=>"yes",Some(false)=>"no",None=>"n/a"},elapsed);
+        if query.max_solutions.is_some() {
+            println!("complete: {}", result.complete);
+        }
+        if query.known_solution.is_some() {
+            let different = if result.different_solution.is_some() {
+                "true"
+            } else if result.complete {
+                "false"
+            } else {
+                "unknown"
+            };
+            println!("different: {different}");
+        }
         if options.memo_bits != 0 {
             println!(
                 "memo hits: {}\nmemo stores: {}\nmemo slots: {}",
@@ -250,7 +321,12 @@ fn run() -> Result<(), String> {
         }
         #[cfg(not(feature = "stats"))]
         let _ = stats;
-        if let Some(ref links) = result.first_solution {
+        let links = if query.known_solution.is_some() {
+            &result.different_solution
+        } else {
+            &result.first_solution
+        };
+        if let Some(links) = links {
             if answer {
                 println!("{}", puzzle.answer_text(links, &values));
             }

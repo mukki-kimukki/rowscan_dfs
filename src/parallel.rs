@@ -33,19 +33,38 @@ struct State<C: CutState> {
     inbox: Vec<Option<Job<C>>>,
     requester: Vec<Option<usize>>,
     active: usize,
-    cancelled: bool,
 }
-struct Scheduler<C: CutState> {
+#[derive(Default)]
+struct Published {
+    first: Option<(bool, Vec<u8>)>,
+    count: u64,
+    different: Option<Vec<u8>>,
+}
+
+impl Published {
+    fn first_from(&mut self, out: &Outcome) {
+        if self.first.is_none() {
+            self.first = Some((
+                out.first_solution_has_empty.unwrap(),
+                out.first_solution.as_ref().unwrap().clone(),
+            ));
+        }
+    }
+}
+
+struct Scheduler<'a, C: CutState> {
     state: Mutex<State<C>>,
     wake: Condvar,
     flags: Vec<AtomicBool>,
     demand: AtomicUsize,
     policy: Policy,
-    first: Mutex<Option<(bool, Vec<u8>)>>,
+    answers: Mutex<Published>,
+    query: Option<&'a SolutionQuery>,
+    cancelled: AtomicBool,
     log: bool,
 }
 
-impl<C: CutState> Scheduler<C> {
+impl<C: CutState> Scheduler<'_, C> {
     fn new(board: Board<C>, count: usize, policy: Policy, log: bool) -> Self {
         let mut inbox: Vec<_> = (0..count).map(|_| None).collect();
         inbox[0] = Some(Job {
@@ -61,13 +80,14 @@ impl<C: CutState> Scheduler<C> {
                 inbox,
                 requester: vec![None; count],
                 active: 1,
-                cancelled: false,
             }),
             wake: Condvar::new(),
             flags: (0..count).map(|_| AtomicBool::new(false)).collect(),
             demand: AtomicUsize::new(count - 1),
             policy,
-            first: Mutex::new(None),
+            answers: Mutex::default(),
+            query: None,
+            cancelled: AtomicBool::new(false),
             log,
         }
     }
@@ -92,7 +112,7 @@ impl<C: CutState> Scheduler<C> {
                 .iter()
                 .flatten()
                 .all(|&thief| !state.busy[thief]));
-            if state.cancelled {
+            if self.cancelled.load(Ordering::Relaxed) {
                 return None;
             }
             if let Some(job) = state.inbox[worker].take() {
@@ -133,7 +153,7 @@ impl<C: CutState> Scheduler<C> {
     }
     fn recipient(&self, worker: usize, eligible: bool) -> Option<usize> {
         let mut state = self.state.lock().unwrap();
-        if state.cancelled {
+        if self.cancelled.load(Ordering::Relaxed) {
             return None;
         }
         let thief = if self.policy.global {
@@ -164,41 +184,64 @@ impl<C: CutState> Scheduler<C> {
         self.wake.notify_all();
     }
     fn publish(&self, out: &Outcome) {
-        let mut first = self.first.lock().unwrap();
-        if first.is_none() {
-            *first = Some((
-                out.first_solution_has_empty.unwrap(),
-                out.first_solution.as_ref().unwrap().clone(),
-            ));
+        self.answers.lock().unwrap().first_from(out);
+    }
+    // Serialize acceptance, the global limit, and witness publication at the
+    // leaf. A competing worker can arrive here after the last slot was taken.
+    fn accept(&self, board: &Board<C>, original: &Puzzle, out: &mut Outcome) {
+        let mut answers = self.answers.lock().unwrap();
+        if self.cancelled.load(Ordering::Relaxed) {
+            out.solutions -= 1;
+            return;
+        }
+        let query = self.query.unwrap();
+        answers.first_from(out);
+        answers.count += 1;
+        answers.different = query.witness(board, original, out);
+        if answers.different.is_some() || query.at_limit(answers.count) {
+            self.cancel();
+        }
+    }
+    fn collect(self, out: &mut Outcome) {
+        let answers = self.answers.into_inner().unwrap();
+        if let Some((empty, edges)) = answers.first {
+            out.first_solution_has_empty = Some(empty);
+            out.first_solution = Some(edges);
+        }
+        out.different_solution = answers.different;
+        out.complete = !self.cancelled.into_inner();
+        if self.query.is_some() {
+            debug_assert_eq!(answers.count, out.solutions);
         }
     }
     fn cancel(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .cancelled = true;
+        let _state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.cancelled.store(true, Ordering::Relaxed);
         self.wake.notify_all();
     }
+}
+
+#[derive(Clone, Copy)]
+enum JobStart {
+    Root,
+    Donated(usize),
+    Resumed(bool),
 }
 
 // Keep the non-race worker's sole call site and code-generation boundary.
 // Race thieves use the same body under a separate specialization.
 macro_rules! worker_search {
     ($name:ident) => {
-    fn $name<const DIAG: bool, const MEMO: bool>(
+    fn $name<const DIAG: bool, const MEMO: bool, const LIMITED: bool>(
         mut self,
-        direction: u8,
         original: &Puzzle,
-        resume: (usize, bool),
+        mut out: Outcome,
+        start: JobStart,
         mut memo: Option<Memo>,
         scheduler: &Scheduler<C>,
         worker: usize,
     ) -> Outcome {
-        let (floor, root) = resume;
-        let mut out = Outcome {
-            direction,
-            ..Outcome::default()
-        };
+        let floor = if let JobStart::Donated(floor) = start { floor } else { 0 };
         search_loop!(
             self,
             out,
@@ -206,7 +249,7 @@ macro_rules! worker_search {
             good,
             original,
             {
-                if root {
+                if matches!(start, JobStart::Root) {
                     for y in 1..=self.shared.height {
                         for x in 1..=self.shared.width {
                             let c = y * self.shared.stride + x;
@@ -216,17 +259,26 @@ macro_rules! worker_search {
                         }
                     }
                 }
-                good = propagate_optional!(self, DIAG);
+                good = match start {
+                    JobStart::Resumed(saved) => saved,
+                    _ => propagate_optional!(self, DIAG),
+                };
             },
             {
+                if LIMITED && scheduler.cancelled.load(Ordering::Relaxed) {
+                    return self.interrupted_job(out, memo);
+                }
                 if self.choices.len() == floor {
                     self.choices.clear();
                 }
             },
             {
-                scheduler.publish(&out);
+                if !LIMITED { scheduler.publish(&out); }
             },
             {
+                if LIMITED && scheduler.cancelled.load(Ordering::Relaxed) {
+                    return self.interrupted_job(out, memo);
+                }
                 if scheduler.requested(worker) {
                     let frame = self.donation_frame(floor, scheduler.policy);
                     if let Some(thief) = scheduler.recipient(worker, frame.is_some()) {
@@ -254,6 +306,9 @@ macro_rules! worker_search {
                     out.memo_stores = memo.stores;
                     out.memo_slots = memo.slots();
                 }
+            };
+            {
+                if LIMITED { scheduler.accept(&self, original, &mut out); }
             }
         )
     }
@@ -306,63 +361,20 @@ impl<C: CutState> Board<C> {
     }
     worker_search!(search_job);
     worker_search!(search_race_job);
-    fn search_resumed<const DIAG: bool, const MEMO: bool>(
-        mut self,
-        original: &Puzzle,
-        mut out: Outcome,
-        saved_good: bool,
-        mut memo: Option<Memo>,
-        scheduler: &Scheduler<C>,
-        worker: usize,
-    ) -> Outcome {
-        let floor = 0;
-        search_loop!(
-            self,
-            out,
-            DIAG,
-            good,
-            original,
-            {
-                good = saved_good;
-            },
-            {
-                if self.choices.len() == floor {
-                    self.choices.clear();
-                }
-            },
-            {
-                scheduler.publish(&out);
-            },
-            {
-                if scheduler.requested(worker) {
-                    let frame = self.donation_frame(floor, scheduler.policy);
-                    if let Some(thief) = scheduler.recipient(worker, frame.is_some()) {
-                        let frame = frame.unwrap();
-                        let (job, seconds) = self.donate(frame, memo.as_mut());
-                        out.steals += 1;
-                        out.clone_seconds += seconds;
-                        if scheduler.log {
-                            eprintln!("[steal] thief {thief} took from worker {worker} (frame {frame}, floor {})", job.floor);
-                        }
-                        scheduler.deliver(thief, job);
-                    }
-                }
-                if MEMO && memo.as_mut().unwrap().observe(&self, out.solutions, good) {
-                    self.fail();
-                    good = false;
-                }
-            },
-            {},
-            {
-                if MEMO {
-                    let memo = memo.as_mut().unwrap();
-                    memo.finish(out.solutions);
-                    out.memo_hits = memo.hits;
-                    out.memo_stores = memo.stores;
-                    out.memo_slots = memo.slots();
-                }
-            }
-        )
+    // A cancelled job has open, unexplored frontiers. Drop them without finish().
+    fn interrupted_job(self, mut out: Outcome, memo: Option<Memo>) -> Outcome {
+        out.steps = self.steps;
+        out.contradictions = self.contradictions;
+        if let Some(memo) = memo {
+            out.memo_hits = memo.hits;
+            out.memo_stores = memo.stores;
+            out.memo_slots = memo.slots();
+        }
+        #[cfg(feature = "stats")]
+        {
+            out.stats = self.stats;
+        }
+        out
     }
 }
 
@@ -431,23 +443,22 @@ fn solve_policy<C: CutState + Send, const DIAG: bool>(
                         while let Some(job) = scheduler.next(worker, finished) {
                             let start = Instant::now();
                             let memo = table.as_ref().map(|memo| memo.fork(height));
+                            let start_kind = if job.root {
+                                JobStart::Root
+                            } else {
+                                JobStart::Donated(job.floor)
+                            };
+                            let out = Outcome {
+                                direction,
+                                ..Outcome::default()
+                            };
                             let mut part = if options.memo_bits == 0 {
-                                job.board.search_job::<DIAG, false>(
-                                    direction,
-                                    original,
-                                    (job.floor, job.root),
-                                    memo,
-                                    scheduler,
-                                    worker,
+                                job.board.search_job::<DIAG, false, false>(
+                                    original, out, start_kind, memo, scheduler, worker,
                                 )
                             } else {
-                                job.board.search_job::<DIAG, true>(
-                                    direction,
-                                    original,
-                                    (job.floor, job.root),
-                                    memo,
-                                    scheduler,
-                                    worker,
+                                job.board.search_job::<DIAG, true, false>(
+                                    original, out, start_kind, memo, scheduler, worker,
                                 )
                             };
                             part.cpu = start.elapsed().as_secs_f64();
@@ -486,22 +497,21 @@ fn solve_policy<C: CutState + Send, const DIAG: bool>(
     for part in results {
         add(&mut out, part);
     }
-    if let Some((empty, edges)) = scheduler.first.into_inner().unwrap() {
-        out.first_solution_has_empty = Some(empty);
-        out.first_solution = Some(edges);
-    }
+    scheduler.collect(&mut out);
     out
 }
 
-pub(super) fn resume<C: CutState + Send, const DIAG: bool>(
+pub(super) fn resume_with<C: CutState + Send, const DIAG: bool, const LIMITED: bool>(
     winner: race::Candidate<C>,
     original: &Puzzle,
     options: &Options,
+    query: &SolutionQuery,
 ) -> Outcome {
     let race::Candidate {
         mut board,
         out: initial,
         memo,
+        started,
         mut good,
         backtracking,
         ..
@@ -512,8 +522,12 @@ pub(super) fn resume<C: CutState + Send, const DIAG: bool>(
     let direction = initial.direction;
     let height = board.shared.height;
     let table = memo.as_ref().map(|m| m.fork(height));
-    let root = Mutex::new(Some((initial, memo, good)));
-    let scheduler = Scheduler::new(
+    let root_start = if started {
+        JobStart::Resumed(good)
+    } else {
+        JobStart::Root
+    };
+    let mut scheduler = Scheduler::new(
         board,
         options.threads,
         Policy {
@@ -522,12 +536,14 @@ pub(super) fn resume<C: CutState + Send, const DIAG: bool>(
         },
         options.log,
     );
-    {
-        let state = root.lock().unwrap();
-        if state.as_ref().unwrap().0.first_solution.is_some() {
-            scheduler.publish(&state.as_ref().unwrap().0);
-        }
+    if LIMITED {
+        scheduler.query = Some(query);
+        scheduler.answers.get_mut().unwrap().count = initial.solutions;
     }
+    if initial.first_solution.is_some() {
+        scheduler.publish(&initial);
+    }
+    let root = Mutex::new(Some((initial, memo, root_start)));
     let results = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..options.threads)
             .map(|worker| {
@@ -540,38 +556,26 @@ pub(super) fn resume<C: CutState + Send, const DIAG: bool>(
                         let mut finished = false;
                         while let Some(job) = scheduler.next(worker, finished) {
                             let start = Instant::now();
-                            let mut part = if job.root {
-                                let (out, memo, good) = root.lock().unwrap().take().unwrap();
-                                if options.memo_bits == 0 {
-                                    job.board.search_resumed::<DIAG, false>(
-                                        original, out, good, memo, scheduler, worker,
-                                    )
-                                } else {
-                                    job.board.search_resumed::<DIAG, true>(
-                                        original, out, good, memo, scheduler, worker,
-                                    )
-                                }
+                            let (out, memo, start_kind) = if job.root {
+                                root.lock().unwrap().take().unwrap()
                             } else {
-                                let memo = table.as_ref().map(|m| m.fork(height));
-                                if options.memo_bits == 0 {
-                                    job.board.search_race_job::<DIAG, false>(
+                                (
+                                    Outcome {
                                         direction,
-                                        original,
-                                        (job.floor, false),
-                                        memo,
-                                        scheduler,
-                                        worker,
-                                    )
-                                } else {
-                                    job.board.search_race_job::<DIAG, true>(
-                                        direction,
-                                        original,
-                                        (job.floor, false),
-                                        memo,
-                                        scheduler,
-                                        worker,
-                                    )
-                                }
+                                        ..Outcome::default()
+                                    },
+                                    table.as_ref().map(|m| m.fork(height)),
+                                    JobStart::Donated(job.floor),
+                                )
+                            };
+                            let mut part = if options.memo_bits == 0 {
+                                job.board.search_race_job::<DIAG, false, LIMITED>(
+                                    original, out, start_kind, memo, scheduler, worker,
+                                )
+                            } else {
+                                job.board.search_race_job::<DIAG, true, LIMITED>(
+                                    original, out, start_kind, memo, scheduler, worker,
+                                )
                             };
                             part.cpu = start.elapsed().as_secs_f64();
                             add(&mut total, part);
@@ -609,10 +613,7 @@ pub(super) fn resume<C: CutState + Send, const DIAG: bool>(
     for part in results {
         add(&mut out, part);
     }
-    if let Some((empty, edges)) = scheduler.first.into_inner().unwrap() {
-        out.first_solution_has_empty = Some(empty);
-        out.first_solution = Some(edges);
-    }
+    scheduler.collect(&mut out);
     out
 }
 
@@ -713,13 +714,26 @@ mod tests {
             );
             // Deliberately retain untried ancestors in the thief. Searching any
             // ancestor again violates both the solution and exact step partition.
-            let expected =
-                original.search_race_job::<false, false>(0, &p, (0, false), None, &scheduler, 0);
-            let owner = b.search_race_job::<false, false>(0, &p, (0, false), None, &scheduler, 0);
-            let thief = job.board.search_race_job::<false, false>(
-                0,
+            let expected = original.search_race_job::<false, false, false>(
                 &p,
-                (job.floor, false),
+                Outcome::default(),
+                JobStart::Donated(0),
+                None,
+                &scheduler,
+                0,
+            );
+            let owner = b.search_race_job::<false, false, false>(
+                &p,
+                Outcome::default(),
+                JobStart::Donated(0),
+                None,
+                &scheduler,
+                0,
+            );
+            let thief = job.board.search_race_job::<false, false, false>(
+                &p,
+                Outcome::default(),
+                JobStart::Donated(job.floor),
                 None,
                 &scheduler,
                 0,

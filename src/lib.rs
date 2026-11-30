@@ -11,7 +11,8 @@ pub use search::{
     CubeSplit,
 };
 pub use search::{
-    solve, solve_race, solve_with, CandidateReport, Options, Outcome, RaceOutcome, RACE_EDGES,
+    solve, solve_query, solve_race, solve_race_query, solve_with, CandidateReport, Options,
+    Outcome, RaceOutcome, SolutionQuery, RACE_EDGES,
 };
 
 /// Immutable, unpadded input. Clue values are dense pair numbers, zero is blank.
@@ -97,6 +98,24 @@ impl Puzzle {
         s
     }
 
+    fn transform_xy(&self, (x, y): (usize, usize), direction: u8) -> (usize, usize) {
+        let x = if direction & 2 != 0 {
+            self.width - 1 - x
+        } else {
+            x
+        };
+        let y = if direction & 4 != 0 {
+            self.height - 1 - y
+        } else {
+            y
+        };
+        if direction & 1 != 0 {
+            (y, x)
+        } else {
+            (x, y)
+        }
+    }
+
     /// H1: heuristic. Reflections act in original coordinates before transposition.
     pub fn transformed(&self, direction: u8) -> Self {
         assert!(direction < 8);
@@ -109,17 +128,7 @@ impl Puzzle {
         let mut cells = vec![0; width * height];
         for y in 0..self.height {
             for x in 0..self.width {
-                let xx = if direction & 2 != 0 {
-                    self.width - 1 - x
-                } else {
-                    x
-                };
-                let yy = if direction & 4 != 0 {
-                    self.height - 1 - y
-                } else {
-                    y
-                };
-                let (tx, ty) = if transpose { (yy, xx) } else { (xx, yy) };
+                let (tx, ty) = self.transform_xy((x, y), direction);
                 cells[ty * width + tx] = self.cells[y * self.width + x];
             }
         }

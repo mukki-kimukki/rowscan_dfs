@@ -143,4 +143,156 @@ impl Puzzle {
                 .join(",")
         )
     }
+
+    /// Read the three fields emitted by answer_json, in any order, and check
+    /// that the links form a valid (possibly noncanonical) solution of this board.
+    pub fn parse_answer_json(&self, text: &str) -> Result<Vec<u8>, String> {
+        let mut json = AnswerJson(text);
+        let (mut width, mut height, mut links) = (None, None, None);
+        json.expect("{")?;
+        loop {
+            if width.is_none() && json.take("\"width\"") {
+                json.expect(":")?;
+                width = Some(json.integer()?);
+            } else if height.is_none() && json.take("\"height\"") {
+                json.expect(":")?;
+                height = Some(json.integer()?);
+            } else if links.is_none() && json.take("\"links\"") {
+                json.expect(":")?;
+                json.expect("[")?;
+                let mut masks = Vec::with_capacity(self.cells.len());
+                if !json.take("]") {
+                    loop {
+                        let mask = json.integer()?;
+                        if mask > 15 || masks.len() == self.cells.len() {
+                            return Err("invalid answer links array".into());
+                        }
+                        masks.push(mask as u8);
+                        if json.take("]") {
+                            break;
+                        }
+                        json.expect(",")?;
+                    }
+                }
+                links = Some(masks);
+            } else {
+                return Err(
+                    "expected the answer fields width, height and links exactly once".into(),
+                );
+            }
+            if json.take("}") {
+                break;
+            }
+            json.expect(",")?;
+        }
+        if !json.rest().is_empty() {
+            return Err("unexpected text after answer JSON object".into());
+        }
+        if width != Some(self.width) || height != Some(self.height) {
+            return Err("answer dimensions do not match the puzzle".into());
+        }
+        let links = links.ok_or("missing answer links")?;
+        self.validate_solution(&links)?;
+        Ok(links)
+    }
+
+    pub(crate) fn validate_solution(&self, links: &[u8]) -> Result<(), String> {
+        if links.len() != self.cells.len() {
+            return Err("answer must contain one link mask per cell".into());
+        }
+        let neighbor = |c: usize, d| match d {
+            0 => c.checked_sub(self.width),
+            1 if c % self.width + 1 < self.width => Some(c + 1),
+            2 if c + self.width < links.len() => Some(c + self.width),
+            3 if !c.is_multiple_of(self.width) => Some(c - 1),
+            _ => None,
+        };
+        for (c, &mask) in links.iter().enumerate() {
+            let degree = mask.count_ones();
+            let valid_degree = if self.cells[c] == 0 {
+                degree == 0 || degree == 2
+            } else {
+                degree == 1
+            };
+            if mask > 15 || !valid_degree {
+                return Err(format!("invalid answer degree at cell {c}"));
+            }
+            for d in 0..4 {
+                if mask & (1 << d) != 0 {
+                    let n = neighbor(c, d).ok_or("answer edge leaves the board")?;
+                    if links[n] & (1 << ((d + 2) % 4)) == 0 {
+                        return Err("answer edge is not reciprocal".into());
+                    }
+                }
+            }
+        }
+        let mut visited = vec![false; links.len()];
+        for (start, &pair) in self.cells.iter().enumerate() {
+            if pair == 0 || visited[start] {
+                continue;
+            }
+            let mut c = start;
+            let mut forward = links[c];
+            loop {
+                visited[c] = true;
+                let d = forward.trailing_zeros() as usize;
+                c = neighbor(c, d).unwrap();
+                if visited[c] {
+                    return Err("answer contains a repeated vertex".into());
+                }
+                if self.cells[c] != 0 {
+                    if self.cells[c] != pair {
+                        return Err("answer connects unequal clues".into());
+                    }
+                    visited[c] = true;
+                    break;
+                }
+                forward = links[c] & !(1 << ((d + 2) % 4));
+            }
+        }
+        if links
+            .iter()
+            .zip(visited)
+            .any(|(&mask, seen)| mask != 0 && !seen)
+        {
+            return Err("answer contains a clue-free loop".into());
+        }
+        Ok(())
+    }
+}
+
+// Only the answer object's literal keys, delimiters and unsigned integers
+// are needed. Keep the native crate's dependency-free input contract.
+struct AnswerJson<'a>(&'a str);
+impl<'a> AnswerJson<'a> {
+    fn rest(&self) -> &'a str {
+        self.0.trim_start_matches([' ', '\n', '\r', '\t'])
+    }
+    fn take(&mut self, token: &str) -> bool {
+        if let Some(rest) = self.rest().strip_prefix(token) {
+            self.0 = rest;
+            true
+        } else {
+            false
+        }
+    }
+    fn expect(&mut self, token: &str) -> Result<(), String> {
+        if self.take(token) {
+            Ok(())
+        } else {
+            Err(format!("expected {token} in answer JSON"))
+        }
+    }
+    fn integer(&mut self) -> Result<usize, String> {
+        let text = self.rest();
+        let end = text.bytes().take_while(u8::is_ascii_digit).count();
+        let (digits, rest) = text.split_at(end);
+        if digits.len() > 1 && digits.starts_with('0') {
+            return Err("invalid leading zero in answer JSON".into());
+        }
+        self.0 = rest;
+        digits
+            .parse()
+            .map_err(|_| "expected an unsigned integer in answer JSON".into())
+    }
 }

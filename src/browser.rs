@@ -89,6 +89,7 @@ impl<C: CutState> Candidate<C> {
                 if max != 0 && out.solutions >= max {
                     // This is a capped result, not a failed/exhausted subtree.
                     // Do not finish or store open memo entries.
+                    out.complete = false;
                     return Self {
                         board,
                         out,
@@ -194,6 +195,7 @@ impl BrowserSearch {
                 contradictions: c.board.contradictions,
                 threads: 1,
                 solutions: c.out.solutions,
+                complete: c.finished && c.out.complete,
                 first_solution_has_empty: c.out.first_solution_has_empty,
                 first_solution: c.out.first_solution.clone(),
                 memo_hits: c.memo.as_ref().map_or(0, |m| m.hits),

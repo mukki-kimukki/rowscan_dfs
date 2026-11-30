@@ -1,9 +1,9 @@
 # rowscan_dfs
 
 A dependency-free Rust row-scan DFS solver for Numberlink. It connects equal
-clues with non-intersecting simple paths; unused cells are allowed. The solver
-counts the shortcut normal form defined in [RULES.md](RULES.md), rather than
-every raw route. Canonical counts can depend on the scan direction, and the
+clues with non-intersecting simple paths and allows unused cells. By default it
+counts the shortcut normal form defined in [RULES.md](RULES.md).
+Canonical counts can depend on the scan direction, and the
 optional diagonal shortcut can reduce them further.
 
 See [DESIGN.md](DESIGN.md) for the architecture and
@@ -67,6 +67,10 @@ a scan direction chosen automatically by the clue-position heuristic.
 | `--race-candidates N` | Race only the first N directions ordered by row length (short-side rows first), then the sum of open pairs over row cuts, then the sum of closing clue rows, then direction number. Range 0–8; default 0 races all eight in direction-number order. `edges` races one direction per starting edge: on a square board top 0, left 1, bottom 4, right 3; on a non-square board the four directions whose rows run along the short side. Requires `--race B`; the recommended direction is not added automatically. |
 | `--answer` | Print original numeric clues and box-drawing links for the first solution. |
 | `--answer-json` | Print `{"width":W,"height":H,"links":[...]}` in the original orientation. |
+| `--max-solutions N` | Stop on the Nth solution, for N ≥ 1. Print `complete: false` on early stop and `complete: true` on exhaustion. |
+| `--known-solution FILE` | Read one answer JSON object. Stop on a solution with a different edge set and report `different`. The answer flags print the differing witness when found. |
+| `--forbid-edge x1,y1,x2,y2` | Exclude the undirected edge between two orthogonally adjacent cells. Repeat to forbid more edges. |
+| `--require-used x,y` | Require a path to use this cell. A clue is always used. Repeat to require more cells. |
 | `--log` | Write per-steal and per-worker records to stderr. |
 | `--stats` | Print event counters; requires a build with `--features stats`. |
 | `--cubes M` | Split into at least M live subproblems if the frontier permits; requires `--cube-json`. M must be positive. |
@@ -105,6 +109,49 @@ when there is no solution. JSON `links` is a row-major array of one mask per
 cell: up=1, right=2, down=4, left=8; 0 means unused. Both answer flags may be used
 together. Invalid arguments or input produce an error on stderr and exit code 2.
 
+## Checking uniqueness
+
+Use a cap of two to distinguish zero, one, and at least two canonical solutions
+in the selected direction. Each direction in a race has its own count. Parallel
+workers continuing the winning direction share its remaining allowance.
+`--all-directions` evaluates the query separately for each direction.
+The four query options apply to native solving commands. Cube export uses
+the split and probe options below.
+
+```sh
+solver=./target/release/rowscan_dfs
+"$solver" --max-solutions 2 reference/ex1.txt
+"$solver" --max-solutions 1 --answer-json reference/ex1.txt | sed -n '/^{/p' > known.json
+"$solver" --known-solution known.json --answer-json reference/ex1.txt
+```
+
+`solutions` counts every accepted solution seen, including the supplied one
+if encountered. `different: true` identifies a witness. On exhaustion,
+`different: false` means every canonical solution in this scan agrees with
+the known answer. A noncanonical input can have a differing canonical sibling.
+With both options, finding the known answer first at a cap of one gives
+`complete: false` and `different: unknown`. The first solution's empty-cell
+indicator always describes the first accepted solution.
+Reaching the cap at the root or on the last leaf also reports `complete: false`.
+In a race a candidate marked `(finished)` has either exhausted its direction
+or satisfied a stopping condition.
+
+Constraint coordinates are zero-based `(x,y)` on the original board, starting
+at the top left. All supplied constraints apply together. A constrained search
+enumerates raw paths with unused cells allowed. It keeps degree, connectivity
+and cut checks and disables shortcut restrictions and frontier memoization.
+An exhausted count of zero proves that no legal routing meets the constraints.
+On the following board, forbidding the direct edge leaves one path through both
+cells of the second row.
+
+```sh
+"$solver" --forbid-edge 0,0,1,0 --require-used 0,1 --answer-json 'p?numlin/2/2/11h'
+```
+
+For a child made by moving a clue one cell, an edge or cell query can reduce a
+uniqueness check to a single existence test. The parent condition and both
+edits are described in [RULES.md](RULES.md#uniqueness-queries).
+
 ## Library API and counters
 
 ```rust
@@ -141,6 +188,26 @@ parallel counters. Both first-solution fields are `None` when no solution exists
 masks. `Puzzle::to_text` supports at most 61 pairs, matching the text alphabet.
 The `browser` feature adds the single-worker resumable `BrowserSearch` API.
 `generate_cubes` and `CubeSplit::to_json` expose cube splitting to library users.
+
+`solve_query` and `solve_race_query` accept an additional `&SolutionQuery` and
+return a `Result`. Build `known_solution` from a previous `first_solution` or
+from `Puzzle::parse_answer_json`. The selected `Outcome` contains `complete`,
+the original `first_solution`, and the optional `different_solution` witness.
+
+```rust
+use rowscan_dfs::{solve_query, Options, Puzzle, SolutionQuery};
+
+let puzzle = Puzzle::parse("--\n11\n..\n--").unwrap();
+let query = SolutionQuery {
+    max_solutions: Some(2),
+    forbid_edges: vec![((0, 0), (1, 0))],
+    require_used: vec![(0, 1)],
+    ..SolutionQuery::default()
+};
+let result = solve_query(&puzzle, 0, &Options::default(), &query).unwrap();
+assert!(result.complete);
+assert_eq!(result.solutions, 1);
+```
 
 Optional event counters compile out of the default build:
 

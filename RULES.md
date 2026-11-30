@@ -40,6 +40,43 @@ Cut checks and failed-frontier memoization preserve the count for a fixed
 orientation and canonicalization setting. Unused cells remain valid throughout;
 there is no full-coverage requirement.
 
+## Uniqueness queries
+
+With `--max-solutions` or `--known-solution`, ordinary searches use the shortcut normal form
+of the selected direction and diagonal setting. A solution is tested only
+after D4 accepts it. The known answer must itself connect every pair by valid
+disjoint paths. Two answers agree exactly when their undirected edge sets in
+original coordinates agree. A canonical sibling of a noncanonical input
+therefore qualifies as a different solution.
+
+For a known answer S, `different: false` on exhaustion means S is the sole
+canonical representative found in this scan. Other raw paths can have the
+same canonical representative. `different: true` identifies a specific
+differing edge set. If another limit ends the search before either conclusion
+is established, the CLI reports `different: unknown`.
+
+Using `--forbid-edge` or `--require-used` changes the searched set to all raw solutions
+satisfying every supplied constraint. Forbidden edges have state NoLine.
+Required cells have final degree one for a clue or two for a blank. All other
+blanks still allow degree zero. Under these rules `different: false` means
+every qualifying solution agrees with S, including the possibility that none
+qualify. The solution count distinguishes those cases. Each disabled shortcut
+and the reason for omitting memoization are documented in [DESIGN.md](DESIGN.md#制約付き探索の健全性).
+
+For a parent with a unique routing under the empty-cell path rules, the
+inherited routing supplies a known solution to each of the following children.
+
+- Move a clue from endpoint a to an adjacent unused cell b, appending edge ab.
+  Any child solution using ab maps back to the parent by deleting ab. Search
+  the child with ab forbidden. An exhausted count of zero proves uniqueness.
+- Shorten the end ab by moving the clue from a to b, leaving a unused.
+  Any child solution leaving a unused maps back by appending ba. Require a
+  to be used. An exhausted count of zero again proves uniqueness.
+
+Both arguments rely on uniqueness of the parent under the path rules used
+in the mapping. A count of one in an unconstrained scan establishes uniqueness
+within that scan's canonical form.
+
 ## Scan decisions, degree rules, and path walks
 
 | ID | Trigger | Condition and effect | Kind |

@@ -93,6 +93,18 @@ impl<C: CutState> Candidate<C> {
             backtracking: false,
         }
     }
+    pub(super) fn for_query(
+        puzzle: &Puzzle,
+        direction: u8,
+        options: &Options,
+        query: &SolutionQuery,
+    ) -> Self {
+        let mut candidate = Self::new(puzzle, direction, options);
+        if C::CONSTRAINED {
+            candidate.board.apply_constraints(puzzle, direction, query);
+        }
+        candidate
+    }
     pub(super) fn report(&self) -> CandidateReport {
         // In the saved sibling phase, the first subtree is exhausted and its
         // consumed suffix has already been popped. Credit that half before the
@@ -122,20 +134,26 @@ impl<C: CutState> Candidate<C> {
             finished: self.finished,
         }
     }
+    #[cfg(test)]
     fn run_budget<const DIAG: bool, const MEMO: bool>(
         self,
         budget: u64,
         original: &Puzzle,
     ) -> Self {
-        self.run_budget_control::<DIAG, MEMO>(budget, original, None)
+        self.run_limited::<DIAG, MEMO, false>(budget, &SolutionQuery::default(), original, None)
     }
-    fn run_budget_control<const DIAG: bool, const MEMO: bool>(
+    pub(super) fn run_probe<const DIAG: bool, const LIMITED: bool>(
         self,
         budget: u64,
         original: &Puzzle,
+        query: &SolutionQuery,
         stop: Option<&AtomicBool>,
     ) -> Self {
-        self.run_limited::<DIAG, MEMO, false>(budget, u64::MAX, original, stop)
+        if self.memo.is_some() {
+            self.run_limited::<DIAG, true, LIMITED>(budget, query, original, stop)
+        } else {
+            self.run_limited::<DIAG, false, LIMITED>(budget, query, original, stop)
+        }
     }
     pub(super) fn run_cube_budget(
         self,
@@ -144,30 +162,26 @@ impl<C: CutState> Candidate<C> {
         original: &Puzzle,
         options: &Options,
     ) -> Self {
-        match (options.diag_shortcut, options.memo_bits != 0) {
-            (false, false) => {
-                self.run_limited::<false, false, true>(budget, max_solutions, original, None)
-            }
-            (false, true) => {
-                self.run_limited::<false, true, true>(budget, max_solutions, original, None)
-            }
-            (true, false) => {
-                self.run_limited::<true, false, true>(budget, max_solutions, original, None)
-            }
-            (true, true) => {
-                self.run_limited::<true, true, true>(budget, max_solutions, original, None)
-            }
+        let query = SolutionQuery {
+            max_solutions: Some(max_solutions),
+            ..SolutionQuery::default()
+        };
+        if options.diag_shortcut {
+            self.run_probe::<true, true>(budget, original, &query, None)
+        } else {
+            self.run_probe::<false, true>(budget, original, &query, None)
         }
     }
     fn run_limited<const DIAG: bool, const MEMO: bool, const LIMITED: bool>(
         mut self,
         budget: u64,
-        max_solutions: u64,
+        query: &SolutionQuery,
         original: &Puzzle,
         stop: Option<&AtomicBool>,
     ) -> Self {
-        if LIMITED && self.out.solutions >= max_solutions {
+        if LIMITED && query.at_limit(self.out.solutions) {
             self.finished = true;
+            self.out.complete = false;
         }
         if self.finished || (self.backtracking && self.board.steps >= budget) {
             return self;
@@ -204,21 +218,7 @@ impl<C: CutState> Candidate<C> {
                     good = propagate_optional!(board, DIAG);
                 }
             },
-            {
-                // A solution is counted before this retreat hook, including later
-                // solutions for which the first-solution publish hook is skipped.
-                if LIMITED && out.solutions >= max_solutions {
-                    return Self {
-                        board,
-                        out,
-                        memo,
-                        good,
-                        started: true,
-                        finished: true,
-                        backtracking: false,
-                    };
-                }
-            },
+            {},
             {},
             {
                 if MEMO && memo.as_mut().unwrap().observe(&board, out.solutions, good) {
@@ -276,6 +276,19 @@ impl<C: CutState> Candidate<C> {
                         backtracking: true,
                     };
                 }
+            };
+            {
+                if LIMITED {
+                    out.different_solution = query.witness(&board, original, &out);
+                    if out.different_solution.is_some() || query.at_limit(out.solutions) {
+                        out.complete = false;
+                        if let Some(stop) = stop {
+                            stop.store(true, Ordering::Relaxed);
+                        }
+                        // Open memo entries still have unsearched alternatives.
+                        return Self { board, out, memo, good, started: true, finished: true, backtracking: false };
+                    }
+                }
             }
         )
     }
@@ -326,6 +339,22 @@ fn run<C: CutState + Send, const DIAG: bool>(
     options: &Options,
     forced: Option<u8>,
 ) -> RaceOutcome {
+    run_with::<C, DIAG, false>(
+        puzzle,
+        requested,
+        options,
+        forced,
+        &SolutionQuery::default(),
+    )
+}
+
+pub(super) fn run_with<C: CutState + Send, const DIAG: bool, const LIMITED: bool>(
+    puzzle: &Puzzle,
+    requested: u64,
+    options: &Options,
+    forced: Option<u8>,
+    query: &SolutionQuery,
+) -> RaceOutcome {
     let start = Instant::now();
     let mut budget = if requested == 1 { 10_000 } else { requested };
     let directions = if options.race_candidates == 0 {
@@ -363,20 +392,13 @@ fn run<C: CutState + Send, const DIAG: bool>(
                     let c = slot
                         .1
                         .take()
-                        .unwrap_or_else(|| Candidate::new(puzzle, slot.0, options));
-                    slot.1 = Some(if options.memo_bits == 0 {
-                        c.run_budget_control::<DIAG, false>(
-                            budget,
-                            puzzle,
-                            forced.is_none().then_some(stop),
-                        )
-                    } else {
-                        c.run_budget_control::<DIAG, true>(
-                            budget,
-                            puzzle,
-                            forced.is_none().then_some(stop),
-                        )
-                    });
+                        .unwrap_or_else(|| Candidate::for_query(puzzle, slot.0, options, query));
+                    slot.1 = Some(c.run_probe::<DIAG, LIMITED>(
+                        budget,
+                        puzzle,
+                        query,
+                        forced.is_none().then_some(stop),
+                    ));
                 });
             }
         });
@@ -422,7 +444,25 @@ fn run<C: CutState + Send, const DIAG: bool>(
         })
         .collect();
     let chosen = forced.map_or_else(
-        || select(&reports, puzzle.recommended_direction()),
+        || {
+            // Simultaneous finishes may include exhaustion in another scan
+            // orientation. Preserve an observed witness, then a reached cap.
+            if LIMITED {
+                if let Some(i) = candidates.iter().position(|c| {
+                    c.as_ref()
+                        .is_some_and(|c| c.out.different_solution.is_some())
+                }) {
+                    return i;
+                }
+                if let Some(i) = candidates
+                    .iter()
+                    .position(|c| c.as_ref().is_some_and(|c| !c.out.complete))
+                {
+                    return i;
+                }
+            }
+            select(&reports, puzzle.recommended_direction())
+        },
         |d| {
             directions
                 .iter()
@@ -437,14 +477,10 @@ fn run<C: CutState + Send, const DIAG: bool>(
     let mut outcome = if winner.finished {
         winner.into_outcome()
     } else if options.threads > 1 {
-        parallel::resume::<C, DIAG>(winner, puzzle, options)
-    } else if options.memo_bits == 0 {
-        winner
-            .run_budget::<DIAG, false>(u64::MAX, puzzle)
-            .into_outcome()
+        parallel::resume_with::<C, DIAG, LIMITED>(winner, puzzle, options, query)
     } else {
         winner
-            .run_budget::<DIAG, true>(u64::MAX, puzzle)
+            .run_probe::<DIAG, LIMITED>(u64::MAX, puzzle, query, None)
             .into_outcome()
     };
     outcome.threads = options.threads;
@@ -466,16 +502,7 @@ fn run<C: CutState + Send, const DIAG: bool>(
 /// Budget 1 adapts from 10^4 through 10^7; larger budgets are fixed step caps.
 /// `outcome.steps` includes the winner's race steps; `race_steps` sums raced candidates.
 pub fn solve_race(puzzle: &Puzzle, budget: u64, options: &Options) -> RaceOutcome {
-    assert!(budget >= 1, "race budget must be positive");
-    assert!(
-        options.race_candidates <= 8 || options.race_candidates == crate::search::RACE_EDGES,
-        "race candidates must be 0..=8 or RACE_EDGES"
-    );
-    assert!(options.memo_bits <= 28);
-    assert!((1..=256).contains(&options.threads));
-    assert!((1..=64).contains(&puzzle.width) && (1..=64).contains(&puzzle.height));
-    assert!((1..=254).contains(&puzzle.pairs));
-    assert_eq!(puzzle.cells.len(), puzzle.width * puzzle.height);
+    validate_race(puzzle, budget, options);
     if puzzle.pairs > 63 {
         return match (options.cut != 0, options.diag_shortcut) {
             (false, false) => run::<wide::Many<NoCut>, false>(puzzle, budget, options, None),
@@ -490,6 +517,15 @@ pub fn solve_race(puzzle: &Puzzle, budget: u64, options: &Options) -> RaceOutcom
         (true, false) => run::<CutCapacity, false>(puzzle, budget, options, None),
         (true, true) => run::<CutCapacity, true>(puzzle, budget, options, None),
     }
+}
+
+pub(super) fn validate_race(puzzle: &Puzzle, budget: u64, options: &Options) {
+    assert!(budget >= 1, "race budget must be positive");
+    assert!(
+        options.race_candidates <= 8 || options.race_candidates == RACE_EDGES,
+        "race candidates must be 0..=8 or RACE_EDGES"
+    );
+    validate_search(puzzle, options);
 }
 
 #[cfg(test)]
@@ -633,13 +669,14 @@ mod tests {
                     }
                 }
                 assert!(expected.solutions > 1);
-                let result = parallel::resume::<NoCut, false>(
+                let result = parallel::resume_with::<NoCut, false, false>(
                     c,
                     &p,
                     &Options {
                         threads: 4,
                         ..options
                     },
+                    &SolutionQuery::default(),
                 );
                 assert_eq!(result.solutions, expected.solutions);
                 if memo_bits == 0 {
