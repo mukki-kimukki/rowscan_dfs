@@ -6,7 +6,7 @@ description = "Row-scan DFS solver for Numberlink"
 license = "MIT"
 
 [features]
-default = ["initial-corner-table"]
+default = ["corner-lookahead"]
 initial-corner-table = ["corner-lookahead"]
 corner-lookahead = []
 stats = []
