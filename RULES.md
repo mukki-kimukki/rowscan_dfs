@@ -156,6 +156,16 @@ workers sharing that orientation may consult the immutable table when an actual
 two-edge corner is consumed; a lost direction alone cannot force an open
 three- or four-edge cell unused.
 
+With `endpoint-corner-lookahead` (default), an unclaimed cell with only U closed
+enters a second queue when its L and R neighbors are active endpoints of
+different pairs. Drain this queue after ordinary propagation and the two-edge
+corner queue. Recheck the three shapes (LR, RD, DL) using the current endpoint
+labels and the orientation's clue permissions. Close a side if all remaining
+shapes exclude it. When LR is impossible and both downward corners remain,
+try RD and then DL, undoing each trial. On the first failure close that side
+and return to ordinary propagation. A cell can still be unused. The optional
+root failure table is consulted only by the two-edge rule.
+
 ## Active-end rules
 
 Normal end checks run initially on clue ends and after a labelled walk reaches

@@ -361,6 +361,10 @@ struct Board<C: CutState = NoCut> {
     pending_corners: Vec<u16>,
     #[cfg(feature = "corner-lookahead")]
     next_corner: usize,
+    #[cfg(feature = "endpoint-corner-lookahead")]
+    pending_endpoint_corners: Vec<u16>,
+    #[cfg(feature = "endpoint-corner-lookahead")]
+    next_endpoint_corner: usize,
     trail: Vec<u32>,
     choices: Vec<Choice>,
     cursor: u16,
@@ -612,6 +616,10 @@ impl<C: CutState> Board<C> {
             pending_corners: if C::CONSTRAINED { Vec::new() } else { Vec::with_capacity(32) },
             #[cfg(feature = "corner-lookahead")]
             next_corner: 0,
+            #[cfg(feature = "endpoint-corner-lookahead")]
+            pending_endpoint_corners: Vec::new(),
+            #[cfg(feature = "endpoint-corner-lookahead")]
+            next_endpoint_corner: 0,
             trail: Vec::with_capacity(n * 128),
             choices: Vec::with_capacity(n),
             cursor: 0,
@@ -1677,16 +1685,85 @@ impl<C: CutState> Board<C> {
         self.corner_fails(c, side)
     }
 
+    #[cfg(feature = "endpoint-corner-lookahead")]
+    fn collect_endpoint_corner(&mut self, c: usize) {
+        // No drawn edges and only U closed, in the current scan orientation.
+        if !self.consistent || self.edges(c) != bit(U) << 4 || self.state(c) != 0 {
+            return;
+        }
+        let l = self.state(self.neighbor(c, L));
+        let r = self.state(self.neighbor(c, R));
+        if active(l) && active(r) && l != (r ^ 256)
+            && !self.pending_endpoint_corners[self.next_endpoint_corner..].contains(&(c as u16))
+        {
+            self.pending_endpoint_corners.push(c as u16);
+        }
+    }
+
+    #[cfg(feature = "endpoint-corner-lookahead")]
+    fn propagate_endpoint_corners(&mut self) -> bool {
+        while let Some(&entry) = self.pending_endpoint_corners.get(self.next_endpoint_corner) {
+            self.next_endpoint_corner += 1;
+            let c = usize::from(entry);
+            if self.edges(c) != bit(U) << 4 || self.state(c) != 0 {
+                continue;
+            }
+            // Earlier propagation can change neighboring endpoints while a cell is pending.
+            let l = self.state(self.neighbor(c, L));
+            let r = self.state(self.neighbor(c, R));
+            let d = self.state(self.neighbor(c, D));
+            let compatible = |a, b| !active(a) || !active(b) || a == (b ^ 256);
+            let horizontal = compatible(l, r);
+            let left_down = self.shared.southwest[c] && compatible(l, d);
+            let right_down = self.shared.southeast[c] && compatible(r, d);
+
+            // Close an edge unused by every remaining shape before making an assumption.
+            if !left_down && !right_down {
+                if horizontal {
+                    self.set_noline(c, D);
+                } else {
+                    self.make_unused(c);
+                }
+                return true;
+            }
+            if horizontal {
+                continue;
+            }
+            if !left_down || !right_down {
+                self.set_noline(c, if left_down { R } else { L });
+                return true;
+            }
+            // Each side now has a single supporting corner. The first failed
+            // trial closes that side and ordinary propagation handles the Open2.
+            for side in [R, L] {
+                if self.corner_fails(c, side) {
+                    self.set_noline(c, side);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     #[cfg(feature = "corner-lookahead")]
     fn propagate_corners(&mut self) -> bool {
         self.pending_corners.clear();
         self.next_corner = 0;
+        #[cfg(feature = "endpoint-corner-lookahead")]
+        {
+            self.pending_endpoint_corners.clear();
+            self.next_endpoint_corner = 0;
+        }
         loop {
             if !self.propagate_base::<true>() {
                 return false;
             }
             loop {
                 let Some(&entry) = self.pending_corners.get(self.next_corner) else {
+                    #[cfg(feature = "endpoint-corner-lookahead")]
+                    if self.propagate_endpoint_corners() {
+                        break;
+                    }
                     return true;
                 };
                 self.next_corner += 1;
@@ -1743,6 +1820,10 @@ impl<C: CutState> Board<C> {
                     }
                 } else if lines == 0 {
                     self.zero_cell(c);
+                    #[cfg(feature = "endpoint-corner-lookahead")]
+                    if COLLECT_CORNERS {
+                        self.collect_endpoint_corner(c);
+                    }
                     #[cfg(feature = "corner-lookahead")]
                     if COLLECT_CORNERS
                         && self.open_corner_side(c).is_some()
@@ -2487,6 +2568,11 @@ mod tests {
         assert!(b.propagate_base::<false>());
         b.pending_corners.extend([cell(&b, 1, 1) as u16, cell(&b, 1, 2) as u16]);
         b.next_corner = 1;
+        #[cfg(feature = "endpoint-corner-lookahead")]
+        {
+            b.pending_endpoint_corners.extend([cell(&b, 2, 1) as u16, cell(&b, 2, 2) as u16]);
+            b.next_endpoint_corner = 1;
+        }
         let parent = b.snapshot();
         let mut outcomes = [false; 2];
         for c in 0..b.label.len() {
@@ -2516,9 +2602,45 @@ mod tests {
                 assert_eq!(b.dirty_pairs, parent.dirty_pairs);
                 assert_eq!(b.pending_corners, parent.pending_corners);
                 assert_eq!(b.next_corner, parent.next_corner);
+                #[cfg(feature = "endpoint-corner-lookahead")]
+                {
+                    assert_eq!(b.pending_endpoint_corners, parent.pending_endpoint_corners);
+                    assert_eq!(b.next_endpoint_corner, parent.next_endpoint_corner);
+                }
             }
         }
         assert_eq!(outcomes, [true, true]);
+    }
+
+    #[cfg(feature = "endpoint-corner-lookahead")]
+    #[test]
+    fn endpoint_corner_requires_incompatible_ends_and_rechecks_open_edges() {
+        let mut mates = board(&["1.1..", ".....", "....."]);
+        let c = cell(&mates, 1, 2);
+        mates.collect_endpoint_corner(c);
+        assert!(mates.pending_endpoint_corners.is_empty());
+
+        let mut b = board(&["1.2..", ".....", "1.2.."]);
+        let c = cell(&b, 1, 2);
+        quiet(&mut b);
+        b.collect_endpoint_corner(c);
+        b.collect_endpoint_corner(c);
+        assert_eq!(b.pending_endpoint_corners, [c as u16]);
+        let mut stale = b.snapshot();
+        stale.set_noline(c, D);
+        assert!(!stale.propagate_endpoint_corners());
+
+        // Both downward shapes are permitted, but RD would have to extend
+        // through a closed edge on the next diagonal. Only R is closed now.
+        let tables = Arc::make_mut(&mut b.shared);
+        tables.southeast[c] = true;
+        tables.southwest[c] = true;
+        let diag = b.neighbor(b.neighbor(c, D), R);
+        b.set_noline(diag, D);
+        quiet(&mut b);
+        assert!(b.propagate_endpoint_corners());
+        assert!(b.consistent);
+        assert_eq!(b.edges(c), (bit(U) | bit(R)) << 4);
     }
 
     #[test]

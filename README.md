@@ -19,11 +19,20 @@ cargo test --release
 cargo clippy --release --all-targets --all-features -- -D warnings
 ```
 
-The default build uses one-ply corner lookahead. Build with
-`--features initial-corner-table` to precompute failed corners once per
-orientation, or `--no-default-features` to use the original propagation.
-The raw edge/cell-constrained query uses ordinary degree propagation with all
-three builds.
+The default build probes two-edge corners and selected three-edge cells whose
+left and right neighbors are active endpoints of different pairs. Both use
+one-ply lookahead in the current scan orientation. The initial corner table is
+off by default.
+
+| Cargo flags | Corner lookahead |
+| --- | --- |
+| (default) | Two-edge corners and selected three-edge cells |
+| `--features initial-corner-table` | Default lookahead, plus a root failure table for two-edge corners |
+| `--no-default-features --features corner-lookahead` | Two-edge corners only |
+| `--no-default-features` | Original propagation |
+
+The raw edge/cell-constrained query uses ordinary degree propagation in every
+configuration.
 
 Tests include independent answer validation and deterministic randomized checks
 across all eight directions, pruning options, memo settings, parallel searches,
