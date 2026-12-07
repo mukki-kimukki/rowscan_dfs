@@ -1,7 +1,7 @@
 use rowscan_dfs::{solve_query, solve_race_query, Options, Puzzle, SolutionQuery};
 use std::{env, fs, process, time::Instant};
 
-const USAGE: &str = "rowscan_dfs [--stats] [--threads N] [--log] [--race B] [--race-candidates N] [--direction K|--all-directions] [--cut N] [--memo BITS] [--diag-shortcut] [--max-solutions N] [--known-solution FILE] [--filter-contact-order] [--contact-period N] [--contact-recover] [--forbid-edge x1,y1,x2,y2] [--require-used x,y] [--answer] [--answer-json] FILE|URL\n       rowscan_dfs --check-contact-order ANSWER.json FILE|URL";
+const USAGE: &str = "rowscan_dfs [--stats] [--threads N] [--log] [--race B] [--race-candidates N] [--direction K|--all-directions] [--cut N] [--memo BITS] [--diag-shortcut] [--max-solutions N] [--known-solution FILE] [--filter-contact-order] [--contact-period N] [--contact-recover] [--forbid-edge x1,y1,x2,y2] [--require-used x,y] [--answer] [--answer-json] FILE|URL\n       rowscan_dfs --check-contact-order SAVE.pzpr | --check-contact-order ANSWER FILE|URL";
 
 fn coordinates<const N: usize>(value: &str, option: &str) -> Result<[usize; N], String> {
     let error = || format!("{option} expects {N} comma-separated nonnegative coordinates");
@@ -23,8 +23,16 @@ fn coordinates<const N: usize>(value: &str, option: &str) -> Result<[usize; N], 
 fn run() -> Result<(), String> {
     let argv:Vec<_>=env::args().skip(1).collect();
     let check_only=argv.first().is_some_and(|s|s=="--check-contact-order");
+    if check_only && argv.len() == 2 {
+        let path = &argv[1];
+        let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let (puzzle, values, links) = Puzzle::decode_pzpr_answer(&text)
+            .map_err(|e| format!("{path}: {e}; for answer JSON also supply the puzzle"))?;
+        println!("{}", puzzle.check_contact_json(&links, &values)?);
+        return Ok(());
+    }
     if check_only && argv.len()!=3 {
-        return Err("usage: rowscan_dfs --check-contact-order ANSWER.json PUZZLE".into());
+        return Err("usage: rowscan_dfs --check-contact-order SAVE.pzpr or --check-contact-order ANSWER PUZZLE".into());
     }
     let mut args = argv.into_iter();
     let mut direction = None;
@@ -177,7 +185,7 @@ fn run() -> Result<(), String> {
             }
             "-h" | "--help" => {
                 println!("{USAGE}");
-                println!("--max-solutions N stops at the Nth solution. --known-solution FILE stops at a differing answer (answer JSON).");
+                println!("--max-solutions N stops at the Nth solution. --known-solution FILE stops at a differing answer (answer JSON or a completed pzprv3 numlin file).");
                 println!("--forbid-edge and --require-used accept zero-based original (x,y) coordinates and may be repeated. These constraints use raw paths with shortcut rules and memo disabled.");
                 println!("Defaults: --cut 25 --memo 26; 0 disables either. Memo: 2^BITS 8-byte slots (26 = 512 MiB, 28 = 2 GiB), BITS 0..28. Diagonal shortcut defaults off.");
                 println!("Threads default to 1. Parallel first solution is the first published by any worker and may differ from serial order. Directions run sequentially. --log writes steal events to stderr.");
@@ -246,7 +254,16 @@ fn run() -> Result<(), String> {
     }
     if let Some(path) = known_file {
         let text = fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
-        let links=puzzle.parse_answer_json(&text).map_err(|e| format!("{path}: {e}"))?;
+        let text = text.trim_start_matches('\u{feff}');
+        let links = if text.lines().next().map(str::trim) == Some("pzprv3") {
+            let (embedded, labels, links) = Puzzle::decode_pzpr_answer(text)?;
+            if embedded != puzzle || labels != values {
+                return Err(format!("{path}: saved clues do not match the supplied puzzle"));
+            }
+            links
+        } else {
+            puzzle.parse_answer_json(text).map_err(|e| format!("{path}: {e}"))?
+        };
         let diagnosis=puzzle.check_contact_json(&links,&values)?;
         if check_only { println!("{diagnosis}"); return Ok(()); }
         eprintln!("intended-contact-order {diagnosis}");

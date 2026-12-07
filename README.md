@@ -335,7 +335,15 @@ the library itself remains dependency-free.
 
 ## Checking an intended wiring
 
-Supply the puzzle **and a completed wiring** in the JSON format printed by
+A completed Numberlink save from PuzPre (ぱずぷれ) already contains both the
+clues and the wiring. Save as a pzprv3 text file and check it directly:
+
+```sh
+rowscan_dfs --check-contact-order reference/contact-order-answer.pzpr
+```
+
+For a differing-answer search, use `--known-solution SAVE.pzpr PUZZLE`;
+the saved clues must match the supplied puzzle. Alternatively, supply the puzzle **and a completed wiring** in the JSON format printed by
 `--answer-json` (width, height and row-major links). For example:
 
 ```sh

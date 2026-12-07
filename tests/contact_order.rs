@@ -32,3 +32,27 @@ fn completed_filter_and_periodic_filter_are_opt_in() {
         assert!(run(&flags).lines().any(|line| line == count));
     }
 }
+
+
+#[test]
+fn pzpr_and_json_report_the_same_rewire() {
+    let expected = run(&["--check-contact-order", "reference/contact-order-answer.json"]);
+    let save = "reference/contact-order-answer.pzpr";
+    assert_eq!(run(&["--check-contact-order", save]), expected);
+    let result = Command::new(env!("CARGO_BIN_EXE_rowscan_dfs"))
+        .args(["--check-contact-order", save]).output().unwrap();
+    assert!(result.status.success());
+    assert_eq!(String::from_utf8(result.stdout).unwrap(), expected);
+}
+
+#[test]
+fn rectangular_save_checks_borders_and_connectivity() {
+    use rowscan_dfs::Puzzle;
+    let text = "pzprv3\nnumlin\n2\n3\n17 . .\n. . 17\n1 1\n-1 0\n0 0 1\n";
+    let (p, labels, links) = Puzzle::decode_pzpr_answer(text).unwrap();
+    assert_eq!((p.width, p.height), (3, 2));
+    assert_eq!(labels, [17]);
+    assert_eq!(links, [2, 10, 12, 0, 0, 1]);
+    assert!(Puzzle::decode_pzpr_answer(&text.replace("0 0 1", "0 0 0")).is_err());
+    assert!(Puzzle::decode_pzpr_answer(&text.replace("-1 0", "-1")).is_err());
+}
