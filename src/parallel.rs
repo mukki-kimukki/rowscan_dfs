@@ -296,6 +296,14 @@ macro_rules! worker_search {
                     self.fail();
                     good = false;
                 }
+                if LIMITED && good && scheduler.query.unwrap().contact_period!=0 && self.periodic_contact(scheduler.query.unwrap()) {
+                    if MEMO { memo.as_mut().unwrap().taint_open(); }
+                    good=false;
+                }
+                if LIMITED && good && scheduler.query.unwrap().omit_completed(&self, original, out.direction) {
+                    if MEMO { memo.as_mut().unwrap().taint_open(); }
+                    good=false;
+                }
             },
             {},
             {

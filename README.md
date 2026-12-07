@@ -331,3 +331,25 @@ The SAT driver's clockwise-rotation numbering maps to rowscan directions
 `cargo test --release --manifest-path tools/transform-check/Cargo.toml` from this
 crate. That isolated harness uses the sibling original solver as a dev dependency;
 the library itself remains dependency-free.
+
+
+## Checking an intended wiring
+
+Supply the puzzle **and a completed wiring** in the JSON format printed by
+`--answer-json` (width, height and row-major links). For example:
+
+```sh
+rowscan_dfs --check-contact-order reference/contact-order-answer.json 'p?numlin/4/4/j2j12j1'
+```
+
+This validates the wiring and checks how pairs of differently numbered paths
+touch, without running DFS. A finding identifies the two labels and contact
+cells. A non-null `alternative` is a validated rewiring with more empty cells.
+A clear report only means this check found no matching pair. For a general
+alternative-solution search, use `--known-solution`.
+
+Ordinary enumeration keeps its existing behavior. Use `--filter-contact-order`
+to omit a finished wiring when the solver constructs a legal, strictly shorter
+replacement. To also check during search, explicitly add `--contact-period 400
+--contact-recover`. After a rejection, the next eligible board checks the same
+pair first. Both periodic checking and this pair recheck are off by default.

@@ -4,6 +4,10 @@ use super::*;
 /// Optional stopping conditions and conjunctive constraints for a native solve.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SolutionQuery {
+    /// Omit a completed wiring only when a legal two-path rewire has more empty cells.
+    pub filter_contact_order: bool,
+    pub contact_period: u64,
+    pub contact_recover: bool,
     pub max_solutions: Option<u64>,
     /// A valid solution in the format returned by `Puzzle::parse_answer_json`.
     pub known_solution: Option<Vec<u8>>,
@@ -14,7 +18,7 @@ pub struct SolutionQuery {
 
 impl SolutionQuery {
     pub fn is_empty(&self) -> bool {
-        self.max_solutions.is_none() && self.known_solution.is_none() && !self.constrained()
+        !self.filter_contact_order && self.max_solutions.is_none() && self.known_solution.is_none() && !self.constrained()
     }
 
     fn constrained(&self) -> bool {
@@ -23,6 +27,9 @@ impl SolutionQuery {
 
     /// Check coordinates, the limit, and the topology of the supplied answer.
     pub fn validate(&self, p: &Puzzle) -> Result<(), String> {
+        if self.filter_contact_order && self.known_solution.is_some() {
+            return Err("known-solution reports alternative wirings; use the unfiltered query".into());
+        }
         if self.max_solutions == Some(0) {
             return Err("max-solutions must be a positive integer".into());
         }
@@ -52,6 +59,18 @@ impl SolutionQuery {
         Ok(())
     }
 
+    pub(super) fn omit_completed<C:CutState>(&self,board:&Board<C>,p:&Puzzle,dir:u8)->bool{
+        if !self.filter_contact_order || board.remaining!=0 || board.has_anonymous_lines(){return false;}
+        let idx=|(x,y):(usize,usize)| y*p.width+x;
+        let links=board.original_solution(dir,p);
+        p.contact_findings(&links).iter().filter_map(|hit|hit.alternative.as_ref()).any(|alt|{
+            self.require_used.iter().all(|&c|alt[idx(c)]!=0) &&
+            self.forbid_edges.iter().all(|&(a,b)| {
+                let d=if a.1>b.1{0}else if a.0<b.0{1}else if a.1<b.1{2}else{3};
+                alt[idx(a)]&(1<<d)==0
+            })
+        })
+    }
     pub(super) fn at_limit(&self, solutions: u64) -> bool {
         self.max_solutions.is_some_and(|max| solutions >= max)
     }
