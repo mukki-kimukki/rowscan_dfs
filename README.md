@@ -227,6 +227,8 @@ undirected Lines/NoLines and evaluations. Branch edges are excluded; nested
 calls restore attribution. `counter` rows report walks, contour visits,
 worklist pops, label writes, trail entries and peak trail length. Cut capacity
 updates/undo records are zero because capacities are recomputed at checks.
+Search counters include speculative propagation during branch search. The initial
+corner probes run on a separate scratch board and are excluded from these counters.
 `detail` is a non-additive walker summary; `failure` identifies the originating
 rule/site. Parallel counters sum across workers, except trail peak which takes
 the maximum. Solution exhaustion is not a contradiction.
