@@ -6,7 +6,8 @@ description = "Row-scan DFS solver for Numberlink"
 license = "MIT"
 
 [features]
-default = ["corner-lookahead"]
+default = ["initial-corner-table"]
+initial-corner-table = ["corner-lookahead"]
 corner-lookahead = []
 stats = []
 # Resumable single-worker browser API.

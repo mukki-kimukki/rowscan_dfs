@@ -150,6 +150,12 @@ leave the parent unchanged. Trials never start another trial. This rule applies
 to the fixed-direction shortcut normal form. Constrained raw path enumeration
 uses its own degree rules.
 
+At initialization, the default build tests RD and DL independently on a copy of
+the root after ordinary propagation. It records only failed directions. All
+workers sharing that orientation may consult the immutable table when an actual
+two-edge corner is consumed; a lost direction alone cannot force an open
+three- or four-edge cell unused.
+
 ## Active-end rules
 
 Normal end checks run initially on clue ends and after a labelled walk reaches

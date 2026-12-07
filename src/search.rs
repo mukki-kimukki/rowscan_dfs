@@ -290,6 +290,8 @@ struct Shared {
     wedge: Vec<[u16; 4]>,
     southeast: Vec<bool>,
     southwest: Vec<bool>,
+    #[cfg(feature = "initial-corner-table")]
+    failed_corners: Vec<u8>,
 }
 
 trait CutState: Clone {
@@ -476,6 +478,8 @@ impl Shared {
             wedge: vec![[0; 4]; shortcut_cells],
             southeast: vec![false; shortcut_cells],
             southwest: vec![false; shortcut_cells],
+            #[cfg(feature = "initial-corner-table")]
+            failed_corners: Vec::new(),
         };
         for y in 1..=p.height {
             for x in 1..=p.width {
@@ -650,6 +654,11 @@ impl<C: CutState> Board<C> {
             }
         }
         b.cursor = (b.shared.stride + 1) as u16;
+        #[cfg(feature = "initial-corner-table")]
+        if !C::CONSTRAINED {
+            let failed = b.initial_failed_corners();
+            Arc::get_mut(&mut b.shared).expect("board owns the new shared tables").failed_corners = failed;
+        }
         b
     }
     #[inline(always)]
@@ -1628,6 +1637,46 @@ impl<C: CutState> Board<C> {
         !ok
     }
 
+    #[cfg(feature = "initial-corner-table")]
+    fn initial_failed_corners(&self) -> Vec<u8> {
+        // Use a snapshot so that the real search starts with its original queue.
+        let mut root = self.snapshot();
+        let mut failed = vec![0; root.edge.len()];
+        let stride = root.shared.stride;
+        for y in 1..=root.shared.height {
+            for x in 1..=root.shared.width {
+                let c = y * stride + x;
+                if active(root.state(c)) {
+                    root.endpoint(c);
+                }
+            }
+        }
+        if !root.propagate_base::<false>() {
+            return failed;
+        }
+        for (c, mask) in failed.iter_mut().enumerate() {
+            if root.state(c) != 0 || root.edges(c) & 15 != 0 {
+                continue;
+            }
+            for (side, allowed) in [(R, root.shared.southeast[c]), (L, root.shared.southwest[c])] {
+                let shape = bit(side) | bit(D);
+                if allowed && root.free(c) & shape == shape && root.corner_fails(c, side) {
+                    *mask |= bit(side);
+                }
+            }
+        }
+        failed
+    }
+
+    #[cfg(feature = "corner-lookahead")]
+    fn reject_open_corner(&mut self, c: usize, side: usize) -> bool {
+        #[cfg(feature = "initial-corner-table")]
+        if self.shared.failed_corners[c] & bit(side) != 0 {
+            return true;
+        }
+        self.corner_fails(c, side)
+    }
+
     #[cfg(feature = "corner-lookahead")]
     fn propagate_corners(&mut self) -> bool {
         self.pending_corners.clear();
@@ -1643,7 +1692,7 @@ impl<C: CutState> Board<C> {
                 self.next_corner += 1;
                 let c = usize::from(entry);
                 if let Some(side) = self.open_corner_side(c) {
-                    if self.corner_fails(c, side) {
+                    if self.reject_open_corner(c, side) {
                         self.make_unused(c);
                         break;
                     }
@@ -2448,6 +2497,11 @@ mod tests {
                 }
                 let failed = b.corner_fails(c, side);
                 outcomes[usize::from(failed)] = true;
+                #[cfg(feature = "initial-corner-table")]
+                {
+                    assert!(Arc::ptr_eq(&b.shared, &parent.shared));
+                    assert_eq!(b.shared.failed_corners[c] & bit(side) != 0, failed);
+                }
                 assert!(b.consistent);
                 assert_eq!(b.edge, parent.edge);
                 assert_eq!(b.label, parent.label);
