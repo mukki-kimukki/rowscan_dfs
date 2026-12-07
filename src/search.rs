@@ -769,7 +769,7 @@ impl<C: CutState> Board<C> {
     }
     fn fail_site(&mut self, site: usize) {
         #[cfg(feature = "stats")]
-        if self.consistent {
+        if self.consistent && !self.stats.in_corner_trial {
             self.stats.failures[self.stats.current][site] += 1;
         }
         #[cfg(not(feature = "stats"))]
@@ -778,7 +778,7 @@ impl<C: CutState> Board<C> {
     }
     fn fail(&mut self) {
         #[cfg(feature = "stats")]
-        if self.consistent {
+        if self.consistent && !self.stats.in_corner_trial {
             self.stats.rows[self.stats.current].contradictions += 1;
         }
         self.consistent = false;
@@ -1634,9 +1634,17 @@ impl<C: CutState> Board<C> {
         let checkpoint = self.trail.len();
         let dirty = self.dirty;
         let dirty_pairs = self.dirty_pairs;
+        #[cfg(feature = "stats")]
+        {
+            self.stats.in_corner_trial = true;
+        }
         self.set_line(c, side);
         self.set_line(c, D);
         let ok = self.propagate_base::<false>();
+        #[cfg(feature = "stats")]
+        {
+            self.stats.in_corner_trial = false;
+        }
         // The hypothesis only ran ordinary propagation. Its queue is expendable,
         // but the caller still owns the pending corners and endpoint dirty bits.
         self.rollback_to_impl::<false>(checkpoint);
