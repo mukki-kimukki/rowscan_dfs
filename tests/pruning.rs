@@ -157,9 +157,11 @@ fn cli_pruning_options() {
 #[test]
 fn cut_failure_steps_match_scan_convention() {
     let p = Puzzle::parse(include_str!("../reference/ex3.txt")).unwrap();
-    let expected = [
-        198986, 138713, 185524, 210729, 147802, 115625, 142518, 144813,
-    ];
+    let expected = if cfg!(feature = "corner-lookahead") {
+        [102981, 62228, 107637, 79823, 74902, 58028, 71458, 71890]
+    } else {
+        [198986, 138713, 185524, 210729, 147802, 115625, 142518, 144813]
+    };
     for k in 0..8 {
         assert_eq!(
             solve_with(

@@ -139,6 +139,17 @@ For example, C5 is not degree propagation:
       ?              #        third edge becomes NoLine
 ```
 
+### One-ply corner lookahead
+
+After the ordinary worklist and region checks succeed, revisit changed unclaimed
+cells whose only two undecided edges form a permitted RD or DL corner. Such a
+cell can only use both edges or be unused. Try both lines, run the ordinary
+propagator once, and undo the entire hypothesis. On failure, mark the cell unused
+and resume ordinary propagation before checking another corner. Successful trials
+leave the parent unchanged. Trials never start another trial. This rule applies
+to the fixed-direction shortcut normal form. Constrained raw path enumeration
+uses its own degree rules.
+
 ## Active-end rules
 
 Normal end checks run initially on clue ends and after a labelled walk reaches

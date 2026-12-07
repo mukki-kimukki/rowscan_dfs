@@ -355,6 +355,10 @@ struct Board<C: CutState = NoCut> {
     queue: Vec<u16>,
     in_queue: Vec<bool>,
     queue_head: usize,
+    #[cfg(feature = "corner-lookahead")]
+    pending_corners: Vec<u16>,
+    #[cfg(feature = "corner-lookahead")]
+    next_corner: usize,
     trail: Vec<u32>,
     choices: Vec<Choice>,
     cursor: u16,
@@ -600,6 +604,10 @@ impl<C: CutState> Board<C> {
             queue: Vec::with_capacity(n * 32),
             in_queue: vec![false; n],
             queue_head: 0,
+            #[cfg(feature = "corner-lookahead")]
+            pending_corners: if C::CONSTRAINED { Vec::new() } else { Vec::with_capacity(32) },
+            #[cfg(feature = "corner-lookahead")]
+            next_corner: 0,
             trail: Vec::with_capacity(n * 128),
             choices: Vec::with_capacity(n),
             cursor: 0,
@@ -1590,7 +1598,69 @@ impl<C: CutState> Board<C> {
         }
     }
     }
+    #[cfg(feature = "corner-lookahead")]
+    fn open_corner_side(&self, c: usize) -> Option<usize> {
+        if self.state(c) != 0 {
+            return None;
+        }
+        // Exact edge words also exclude anonymous cells with a drawn edge.
+        match self.edges(c) {
+            0x90 if self.shared.southeast[c] => Some(R),
+            0x30 if self.shared.southwest[c] => Some(L),
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "corner-lookahead")]
+    fn corner_fails(&mut self, c: usize, side: usize) -> bool {
+        debug_assert!(self.queue.is_empty());
+        let checkpoint = self.trail.len();
+        let dirty = self.dirty;
+        let dirty_pairs = self.dirty_pairs;
+        self.set_line(c, side);
+        self.set_line(c, D);
+        let ok = self.propagate_base::<false>();
+        // The hypothesis only ran ordinary propagation. Its queue is expendable,
+        // but the caller still owns the pending corners and endpoint dirty bits.
+        self.rollback_to_impl::<false>(checkpoint);
+        self.dirty = dirty;
+        self.dirty_pairs = dirty_pairs;
+        !ok
+    }
+
+    #[cfg(feature = "corner-lookahead")]
+    fn propagate_corners(&mut self) -> bool {
+        self.pending_corners.clear();
+        self.next_corner = 0;
+        loop {
+            if !self.propagate_base::<true>() {
+                return false;
+            }
+            loop {
+                let Some(&entry) = self.pending_corners.get(self.next_corner) else {
+                    return true;
+                };
+                self.next_corner += 1;
+                let c = usize::from(entry);
+                if let Some(side) = self.open_corner_side(c) {
+                    if self.corner_fails(c, side) {
+                        self.make_unused(c);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     fn propagate(&mut self) -> bool {
+        #[cfg(feature = "corner-lookahead")]
+        if !C::CONSTRAINED {
+            return self.propagate_corners();
+        }
+        self.propagate_base::<false>()
+    }
+
+    fn propagate_base<const COLLECT_CORNERS: bool>(&mut self) -> bool {
         while self.queue_head < self.queue.len() && self.consistent {
             #[cfg(feature = "stats")]
             {
@@ -1624,6 +1694,13 @@ impl<C: CutState> Board<C> {
                     }
                 } else if lines == 0 {
                     self.zero_cell(c);
+                    #[cfg(feature = "corner-lookahead")]
+                    if COLLECT_CORNERS
+                        && self.open_corner_side(c).is_some()
+                        && !self.pending_corners[self.next_corner..].contains(&(c as u16))
+                    {
+                        self.pending_corners.push(c as u16);
+                    }
                 }
             }
         }
@@ -2347,6 +2424,47 @@ mod tests {
         b.queue.clear();
         b.queue_head = 0;
         b.in_queue.fill(false);
+    }
+
+    #[cfg(feature = "corner-lookahead")]
+    #[test]
+    fn corner_trials_restore_the_parent_and_pending_candidates() {
+        let mut b = board(&[".....", ".2...", "..12.", ".....", "..1.."]);
+        for c in 0..b.label.len() {
+            if active(b.state(c)) {
+                b.endpoint(c);
+            }
+        }
+        assert!(b.propagate_base::<false>());
+        b.pending_corners.extend([cell(&b, 1, 1) as u16, cell(&b, 1, 2) as u16]);
+        b.next_corner = 1;
+        let parent = b.snapshot();
+        let mut outcomes = [false; 2];
+        for c in 0..b.label.len() {
+            for (side, allowed) in [(R, b.shared.southeast[c]), (L, b.shared.southwest[c])] {
+                let shape = bit(D) | bit(side);
+                if !allowed || b.state(c) != 0 || b.edges(c) & 15 != 0 || b.free(c) & shape != shape {
+                    continue;
+                }
+                let failed = b.corner_fails(c, side);
+                outcomes[usize::from(failed)] = true;
+                assert!(b.consistent);
+                assert_eq!(b.edge, parent.edge);
+                assert_eq!(b.label, parent.label);
+                assert_eq!(b.end_pos, parent.end_pos);
+                assert_eq!(b.done, parent.done);
+                assert_eq!(b.remaining, parent.remaining);
+                assert_eq!(b.queue, parent.queue);
+                assert_eq!(b.in_queue, parent.in_queue);
+                assert_eq!(b.queue_head, 0);
+                assert_eq!(b.trail, parent.trail);
+                assert_eq!(b.dirty, parent.dirty);
+                assert_eq!(b.dirty_pairs, parent.dirty_pairs);
+                assert_eq!(b.pending_corners, parent.pending_corners);
+                assert_eq!(b.next_corner, parent.next_corner);
+            }
+        }
+        assert_eq!(outcomes, [true, true]);
     }
 
     #[test]
