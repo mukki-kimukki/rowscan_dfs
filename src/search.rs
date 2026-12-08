@@ -204,6 +204,15 @@ macro_rules! search_loop {
                         $self.contradictions += 1;
                     }
                 } else if let Some((c, zero)) = $self.next_cell() {
+                    if !zero {
+                        let free = $self.free(c);
+                        let allowed = $self.diagonal_endpoint_allowed(c, free);
+                        if allowed != free {
+                            $self.set_line(c, allowed.trailing_zeros() as usize);
+                            $good = propagate_optional!($self, $DIAG);
+                            continue;
+                        }
+                    }
                     let checkpoint = $self.trail.len();
                     $self.log(MARK, 0, 0);
                     $self.choices.push(Choice {
@@ -1457,6 +1466,21 @@ impl<C: CutState> Board<C> {
     fn endpoint(&mut self, c: usize) {
         self.end_rules(c, false);
     }
+    }
+    fn diagonal_endpoint_allowed(&self, c: usize, free: u8) -> u8 {
+        if C::CONSTRAINED || self.shared.clue[c] != 0 || free.count_ones() != 2 { return free; }
+        let lines = self.edges(c) & 15;
+        if !lines.is_power_of_two() { return free; }
+        let mut allowed = free;
+        for side in [R, L] {
+            let bend = bit(D) | bit(side);
+            if lines & bend == 0 || free & (bend ^ lines) == 0 { continue; }
+            let next = self.neighbor(self.neighbor(c,D),side);
+            if self.shared.clue[next] == 0 && (self.edges(next)>>4) & bend != 0 {
+                allowed &= !(bend ^ lines);
+            }
+        }
+        allowed
     }
     stats_rule! { D2_RULE;
     fn force_end(&mut self, c: usize) {
