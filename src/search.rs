@@ -208,7 +208,11 @@ macro_rules! search_loop {
                         let free = $self.free(c);
                         let allowed = $self.diagonal_endpoint_allowed(c, free);
                         if allowed != free {
-                            $self.set_line(c, allowed.trailing_zeros() as usize);
+                            if allowed == 0 {
+                                $self.fail();
+                            } else {
+                                $self.set_line(c, allowed.trailing_zeros() as usize);
+                            }
                             $good = propagate_optional!($self, $DIAG);
                             continue;
                         }
