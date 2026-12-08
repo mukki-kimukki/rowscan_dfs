@@ -356,8 +356,8 @@ cells. A non-null `alternative` is a validated rewiring with more empty cells.
 A clear report only means this check found no matching pair. For a general
 alternative-solution search, use `--known-solution`.
 
-Ordinary enumeration keeps its existing behavior. Use `--filter-contact-order`
-to omit a finished wiring when the solver constructs a legal, strictly shorter
-replacement. To also check during search, explicitly add `--contact-period 400
---contact-recover`. After a rejection, the next eligible board checks the same
-pair first. Both periodic checking and this pair recheck are off by default.
+During enumeration, use `--contact-period 400 --contact-recover` to check
+numbered arms on partial boards. After a rejection, DFS backtracks and checks
+the same pair on the next eligible board. Once that pair passes, the usual
+interval resumes. Both options are off by default. A wiring that reaches
+completion is returned without a further contact-order check.

@@ -11,7 +11,7 @@ pub fn contact_period_totals()->[u64;5]{
 #[derive(Default)]
 struct Scratch {
     slot:Vec<usize>, index:Vec<usize>, starts:Vec<usize>, lengths:Vec<usize>,
-    occupied:Vec<usize>, contacts:Vec<(usize,usize,usize,usize,usize)>,
+    contacts:Vec<(usize,usize,usize,usize,usize)>,
     rows:Vec<Vec<Contact>>,
 }
 thread_local! { static SCRATCH: RefCell<Scratch> = RefCell::default(); }
@@ -41,47 +41,71 @@ fn has_shorter_exchange(rows:&[Vec<Contact>])->bool{
 }
 
 impl Scratch {
-    fn collect_path<C:CutState>(&mut self,b:&Board<C>,start:usize){
-        if self.slot[start]!=usize::MAX || b.edges(start)&15==0 {return;}
-        let begin=self.occupied.len();
-        let slot=self.starts.len();
-        let (mut c,mut back)=(start,0u8);
-        loop {
-            self.slot[c]=slot;
-            self.index[c]=self.occupied.len()-begin;
-            self.occupied.push(c);
-            let forward=b.edges(c)&15&!back;
-            if forward==0{break;}
-            debug_assert!(forward.is_power_of_two());
-            let d=forward.trailing_zeros() as usize;
-            c=b.neighbor(c,d);
-            back=1<<((d+2)%4);
+    fn collect_path<C: CutState>(&mut self, b: &Board<C>, start: usize) {
+        if self.slot[start] != usize::MAX { return; }
+        let first_edges = b.edges(start) & 15;
+        if first_edges == 0 { return; }
+        let direction = first_edges.trailing_zeros() as usize;
+        let second = b.neighbor(start, direction);
+        let second_edges = b.edges(second) & 15;
+        let mut back = 1 << ((direction + 2) % 4);
+        let slot = self.starts.len();
+        self.slot[start] = slot;
+        self.index[start] = 0;
+        self.slot[second] = slot;
+        self.index[second] = 1;
+        let mut length = 2;
+        if second_edges & !back != 0 {
+            let label = b.shared.clue[start];
+            let mut c = second;
+            let mut edges = second_edges;
+            if slot != 0 { self.record_neighbors(b, start, first_edges, slot, 0, label); }
+            loop {
+                if slot != 0 { self.record_neighbors(b, c, edges, slot, length - 1, label); }
+                let forward = edges & !back;
+                if forward == 0 { break; }
+                debug_assert!(forward.is_power_of_two());
+                let d = forward.trailing_zeros() as usize;
+                c = b.neighbor(c, d);
+                back = 1 << ((d + 2) % 4);
+                edges = b.edges(c) & 15;
+                self.slot[c] = slot;
+                self.index[c] = length;
+                length += 1;
+            }
         }
         self.starts.push(start);
-        self.lengths.push(self.occupied.len()-begin);
+        self.lengths.push(length);
+    }
+
+    #[inline]
+    fn record_neighbors<C: CutState>(&mut self, b: &Board<C>, c: usize, edges: u8,
+        slot: usize, pos: usize, label: u16) {
+        // A drawn edge leads along this same path. Each other contact is emitted
+        // when the second of its two paths is indexed, in the original tuple order.
+        let mut sides = !edges & 15;
+        while sides != 0 {
+            let d = sides.trailing_zeros() as usize;
+            sides &= sides - 1;
+            let n = b.neighbor(c, d);
+            let earlier = self.slot[n];
+            if earlier < slot && self.lengths[earlier] >= 3
+                && b.shared.clue[self.starts[earlier]] != label {
+                self.contacts.push((earlier, slot, self.index[n], pos, (d+2)%4));
+            }
+        }
     }
 
     fn examine<C:CutState>(&mut self,b:&Board<C>,only:Option<(usize,usize)>)->Option<(usize,usize)>{
         self.slot.resize(b.edge.len(),usize::MAX);
         self.index.resize(b.edge.len(),0);
         self.slot.fill(usize::MAX);
-        self.occupied.clear();self.starts.clear();self.lengths.clear();self.contacts.clear();
+        self.starts.clear();self.lengths.clear();self.contacts.clear();
         if let Some((a,z))=only{
             self.collect_path(b,a);
             self.collect_path(b,z);
         }else{
             for &start in &b.shared.contact_starts{self.collect_path(b,start);}
-        }
-        for &c in &self.occupied{
-            let a=self.slot[c];
-            if self.lengths[a]<3 {continue;}
-            for d in 0..4{
-                let n=b.neighbor(c,d);
-                let z=self.slot[n];
-                if z==usize::MAX || z<=a || self.lengths[z]<3 ||
-                    b.shared.clue[self.starts[a]]==b.shared.clue[self.starts[z]] {continue;}
-                self.contacts.push((a,z,self.index[c],self.index[n],d));
-            }
         }
         self.contacts.sort_unstable();
         let mut pos=0;
@@ -97,20 +121,32 @@ impl Scratch {
                     // arm has a single source, so its order begins at that clue.
                     let af=b.done[b.shared.clue[self.starts[owner]] as usize]!=0;
                     let bf=b.done[b.shared.clue[self.starts[other]] as usize]!=0;
-                    for ar in 0..=usize::from(af){for br in 0..=usize::from(bf){
-                        self.rows.resize_with(al.max(self.rows.len()),Vec::new);
-                        let rows=&mut self.rows[..al];
-                        rows.iter_mut().for_each(Vec::clear);
-                        for &(_,_,x,y,_) in group{
-                            let (x,y)=if swap{(y,x)}else{(x,y)};
-                            let x=if ar==0{x}else{al-1-x};
-                            let y=if br==0{y}else{bl-1-y};
-                            rows[x].push(Contact{a:x,b:y});
+                    self.rows.resize_with(al.max(self.rows.len()),Vec::new);
+                    let rows=&mut self.rows[..al];
+                    rows.iter_mut().for_each(Vec::clear);
+                    for &(_,_,x,y,_) in group {
+                        let (a,b)=if swap {(y,x)} else {(x,y)};
+                        rows[a].push(Contact{a,b});
+                    }
+                    for ar in 0..=usize::from(af) {
+                        if ar == 1 {
+                            // Restore the initial orientation of the other path while
+                            // reversing this one. Preserve insertion order inside a row.
+                            rows.reverse();
+                            for c in rows.iter_mut().flatten() {
+                                c.a = al-1-c.a;
+                                if bf { c.b = bl-1-c.b; }
+                            }
                         }
-                        if classify(rows,al,bl).is_some() && has_shorter_exchange(rows){
-                            return Some((self.starts[owner],self.starts[other]));
+                        for br in 0..=usize::from(bf) {
+                            if br == 1 {
+                                for c in rows.iter_mut().flatten() { c.b = bl-1-c.b; }
+                            }
+                            if classify(rows,al,bl).is_some() && has_shorter_exchange(rows){
+                                return Some((self.starts[owner],self.starts[other]));
+                            }
                         }
-                    }}
+                    }
                 }
             }
             pos=end;

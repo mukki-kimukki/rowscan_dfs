@@ -300,10 +300,6 @@ macro_rules! worker_search {
                     if MEMO { memo.as_mut().unwrap().taint_open(); }
                     good=false;
                 }
-                if LIMITED && good && scheduler.query.unwrap().omit_completed(&self, original, out.direction) {
-                    if MEMO { memo.as_mut().unwrap().taint_open(); }
-                    good=false;
-                }
             },
             {},
             {

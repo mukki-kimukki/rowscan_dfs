@@ -21,11 +21,10 @@ fn intended_wiring_has_a_shorter_alternative() {
 }
 
 #[test]
-fn completed_filter_and_periodic_filter_are_opt_in() {
+fn completed_wirings_are_kept_between_periodic_checks() {
     for (extra, count) in [
         (vec![], "solutions: 2"),
-        (vec!["--filter-contact-order"], "solutions: 1"),
-        (vec!["--contact-period", "400", "--contact-recover"], "solutions: 1"),
+        (vec!["--contact-period", "400", "--contact-recover"], "solutions: 2"),
     ] {
         let mut flags = vec!["--direction", "0", "--threads", "1", "--memo", "0"];
         flags.extend(extra);

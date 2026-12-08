@@ -229,10 +229,6 @@ impl<C: CutState> Candidate<C> {
                     if MEMO { memo.as_mut().unwrap().taint_open(); }
                     good=false;
                 }
-                if LIMITED && good && query.omit_completed(&board, original, out.direction) {
-                    if MEMO { memo.as_mut().unwrap().taint_open(); }
-                    good=false;
-                }
             },
             {},
             {},

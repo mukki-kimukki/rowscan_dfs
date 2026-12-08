@@ -1,7 +1,7 @@
 use rowscan_dfs::{solve_query, solve_race_query, Options, Puzzle, SolutionQuery};
 use std::{env, fs, process, time::Instant};
 
-const USAGE: &str = "rowscan_dfs [--stats] [--threads N] [--log] [--race B] [--race-candidates N] [--direction K|--all-directions] [--cut N] [--memo BITS] [--diag-shortcut] [--max-solutions N] [--known-solution FILE] [--filter-contact-order] [--contact-period N] [--contact-recover] [--forbid-edge x1,y1,x2,y2] [--require-used x,y] [--answer] [--answer-json] FILE|URL\n       rowscan_dfs --check-contact-order SAVE.pzpr | --check-contact-order ANSWER FILE|URL";
+const USAGE: &str = "rowscan_dfs [--stats] [--threads N] [--log] [--race B] [--race-candidates N] [--direction K|--all-directions] [--cut N] [--memo BITS] [--diag-shortcut] [--max-solutions N] [--known-solution FILE] [--contact-period N] [--contact-recover] [--forbid-edge x1,y1,x2,y2] [--require-used x,y] [--answer] [--answer-json] FILE|URL\n       rowscan_dfs --check-contact-order SAVE.pzpr | --check-contact-order ANSWER FILE|URL";
 
 fn coordinates<const N: usize>(value: &str, option: &str) -> Result<[usize; N], String> {
     let error = || format!("{option} expects {N} comma-separated nonnegative coordinates");
@@ -64,10 +64,8 @@ fn run() -> Result<(), String> {
             }
             "--contact-period" => {
                 query.contact_period=args.next().ok_or("missing contact period")?.parse().map_err(|_|"invalid contact period")?;
-                query.filter_contact_order=true;
             }
             "--contact-recover" => query.contact_recover=true,
-            "--filter-contact-order" => query.filter_contact_order=true,
             "--check-contact-order" if check_only => known_file=Some(args.next().unwrap()),
             "--known-solution" => {
                 known_file = Some(args.next().ok_or("missing known solution file")?)
