@@ -1448,6 +1448,42 @@ impl<C: CutState> Board<C> {
         }
     }
     }
+    fn force_short_band(&mut self, c: usize) -> bool {
+        let flags = self.edges(c);
+        if flags & 15 != 0 || !(flags >> 4).is_power_of_two() { return false; }
+        let wall = (flags >> 4).trailing_zeros() as usize;
+        let axis = if wall == U || wall == D { R } else { D };
+        let mut first = c;
+        let mut length = 1;
+        let before = loop {
+            let p = self.neighbor(first, opposite(axis));
+            if self.state(p) != 0 { break p; }
+            if self.edges(p) != flags || length == 4 { return false; }
+            first = p;
+            length += 1;
+        };
+        if !active(self.state(before)) { return false; }
+        let mut last = c;
+        let after = loop {
+            let p = self.neighbor(last,axis);
+            if self.state(p) != 0 { break p; }
+            if self.edges(p) != flags || length == 4 { return false; }
+            last = p;
+            length += 1;
+        };
+        if length < 2 || self.state(after) != (self.state(before)^256) { return false; }
+        let mut p = first;
+        for _ in 2..length {
+            p = self.neighbor(p,axis);
+            if self.shared.clue[self.neighbor(p,opposite(wall))] != 0 { return false; }
+        }
+        p = before;
+        for _ in 0..=length {
+            self.set_line(p,axis);
+            p = self.neighbor(p,axis);
+        }
+        true
+    }
     fn straight(&mut self, c: usize, a: usize, b: usize) {
         // C4: K. Unlike degree propagation this chooses use over isolation.
         self.set_line(c, a);
@@ -1623,6 +1659,7 @@ impl<C: CutState> Board<C> {
                         self.stats.current = previous;
                     }
                 } else if lines == 0 {
+                    if !C::CONSTRAINED && self.force_short_band(c) { continue; }
                     self.zero_cell(c);
                 }
             }
