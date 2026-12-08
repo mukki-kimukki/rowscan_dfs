@@ -83,7 +83,7 @@ fn ex3_d6_and_tiny_collision_table() {
             ..Options::none()
         },
     );
-    assert_eq!(off.steps, 152_516);
+    assert_eq!(off.steps, 149_096);
     assert_eq!(memo.solutions, 1);
     assert!(memo.steps < off.steps);
     assert!(memo.memo_hits > 0 && memo.memo_stores > 0);

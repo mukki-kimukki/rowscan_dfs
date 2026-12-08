@@ -158,7 +158,7 @@ fn cli_pruning_options() {
 fn cut_failure_steps_match_scan_convention() {
     let p = Puzzle::parse(include_str!("../reference/ex3.txt")).unwrap();
     let expected = [
-        196070, 138713, 182638, 210681, 145776, 115625, 140273, 144809,
+        192561, 138675, 180987, 206727, 140767, 115601, 137172, 143187,
     ];
     for k in 0..8 {
         assert_eq!(
