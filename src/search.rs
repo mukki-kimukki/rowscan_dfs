@@ -2387,6 +2387,27 @@ mod tests {
     }
 
     #[test]
+    fn short_band_forces_two_to_four_cells_and_restores_edges() {
+        for row in ["1..1", "1...1", "1....1"] {
+            let mut b = board(&[row, &".".repeat(row.len())]);
+            let before = b.edge.clone();
+            let checkpoint = b.trail.len();
+            let c = cell(&b, 1, 2);
+            assert!(b.force_short_band(c));
+            assert!(b.consistent);
+            for x in 1..row.len() {
+                assert_ne!(b.edges(cell(&b, 1, x)) & bit(R), 0);
+            }
+            b.rollback_to_impl::<false>(checkpoint);
+            assert_eq!(b.edge, before);
+        }
+        let mut b = board(&["1.....1", "......."]);
+        let before = b.edge.clone();
+        let c = cell(&b, 1, 2);
+        assert!(!b.force_short_band(c));
+        assert_eq!(b.edge, before);
+    }
+    #[test]
     fn cut_recomputation_matches_axis_reference_through_search_and_undo() {
         let p = Puzzle::parse(include_str!("../reference/ex1.txt")).unwrap();
         for k in 0..8 {
