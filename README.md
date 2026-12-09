@@ -21,13 +21,14 @@ cargo clippy --release --all-targets --all-features -- -D warnings
 
 The default build probes two-edge corners and selected three-edge cells whose
 left and right neighbors are active endpoints of different pairs. Both use
-one-ply lookahead in the current scan orientation. The initial corner table is
+one-ply lookahead in the current scan orientation. The default build also checks
+entries from moved numbered ends as described below. The initial corner table is
 off by default.
 
 | Cargo flags | Lookahead rules |
 | --- | --- |
-| (default) | Two-edge corners and selected three-edge cells |
-| `--features endpoint-entry-lookahead` | Default corner rules plus a two-cell entry check on moved numbered ends |
+| (default) | Two-edge corners, selected three-edge cells and the two-cell numbered-end entry check |
+| `--no-default-features --features endpoint-corner-lookahead` | Two-edge corners and selected three-edge cells |
 | `--features initial-corner-table` | Default lookahead, plus a root failure table for two-edge corners |
 | `--no-default-features --features corner-lookahead` | Two-edge corners only |
 | `--no-default-features` | Original propagation |
