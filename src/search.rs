@@ -365,6 +365,8 @@ struct Board<C: CutState = NoCut> {
     pending_endpoint_corners: Vec<u16>,
     #[cfg(feature = "endpoint-corner-lookahead")]
     next_endpoint_corner: usize,
+    #[cfg(feature = "endpoint-entry-lookahead")]
+    moved_ends: Vec<(usize, u16)>,
     trail: Vec<u32>,
     choices: Vec<Choice>,
     cursor: u16,
@@ -613,13 +615,19 @@ impl<C: CutState> Board<C> {
             in_queue: vec![false; n],
             queue_head: 0,
             #[cfg(feature = "corner-lookahead")]
-            pending_corners: if C::CONSTRAINED { Vec::new() } else { Vec::with_capacity(32) },
+            pending_corners: if C::CONSTRAINED {
+                Vec::new()
+            } else {
+                Vec::with_capacity(32)
+            },
             #[cfg(feature = "corner-lookahead")]
             next_corner: 0,
             #[cfg(feature = "endpoint-corner-lookahead")]
             pending_endpoint_corners: Vec::new(),
             #[cfg(feature = "endpoint-corner-lookahead")]
             next_endpoint_corner: 0,
+            #[cfg(feature = "endpoint-entry-lookahead")]
+            moved_ends: Vec::new(),
             trail: Vec::with_capacity(n * 128),
             choices: Vec::with_capacity(n),
             cursor: 0,
@@ -665,7 +673,9 @@ impl<C: CutState> Board<C> {
         #[cfg(feature = "initial-corner-table")]
         if !C::CONSTRAINED {
             let failed = b.initial_failed_corners();
-            Arc::get_mut(&mut b.shared).expect("board owns the new shared tables").failed_corners = failed;
+            Arc::get_mut(&mut b.shared)
+                .expect("board owns the new shared tables")
+                .failed_corners = failed;
         }
         b
     }
@@ -790,6 +800,14 @@ impl<C: CutState> Board<C> {
     // Keep rollback inlined across optional search specializations.
     #[inline(always)]
     fn rollback_to_impl<const RECHECK: bool>(&mut self, checkpoint: usize) {
+        #[cfg(feature = "endpoint-entry-lookahead")]
+        while self
+            .moved_ends
+            .last()
+            .is_some_and(|&(at, _)| at > checkpoint)
+        {
+            self.moved_ends.pop();
+        }
         while self.trail.len() > checkpoint {
             let e = self.trail.pop().unwrap();
             let kind = (e & 15) as u16;
@@ -1115,6 +1133,10 @@ impl<C: CutState> Board<C> {
             self.put_label(q, if forward == 0 { id } else { id | INSIDE });
             if forward == 0 {
                 self.put_end(id, q);
+                #[cfg(feature = "endpoint-entry-lookahead")]
+                if !C::CONSTRAINED {
+                    self.moved_ends.push((self.trail.len(), id));
+                }
             }
             // W3: K. Unknown vertices terminate an unused-cell ray.
             while walls != 0 {
@@ -1483,10 +1505,115 @@ impl<C: CutState> Board<C> {
         self.end_rules(c, false);
     }
     }
+    #[cfg(feature = "endpoint-entry-lookahead")]
+    fn allowed_end_exits(&self, c: usize, free: u8) -> u8 {
+        if C::CONSTRAINED || self.shared.clue[c] != 0 || free.count_ones() != 2 {
+            return free;
+        }
+        let line = self.edges(c) & 15;
+        if !line.is_power_of_two() {
+            return free;
+        }
+        let mut allowed = free;
+        for side in [R, L] {
+            let bend = bit(D) | bit(side);
+            if line & bend != 0 && free & (bend ^ line) != 0 {
+                let next = self.neighbor(self.neighbor(c, D), side);
+                if self.shared.clue[next] == 0 && (self.edges(next) >> 4) & bend != 0 {
+                    allowed &= !(bend ^ line);
+                }
+            }
+        }
+        allowed
+    }
+
+    // At an untouched blank, count feasible ways out after entering from back.
+    // Stop at the first viable route on the second cell, or at two on the first.
+    // A mate or a partially drawn anonymous line is a possible destination.
+    #[cfg(feature = "endpoint-entry-lookahead")]
+    fn dead_entry<const FOLLOW_ONE: bool>(&self, from: usize, dir: usize, mate: u16) -> bool {
+        let cell = self.neighbor(from, dir);
+        if self.state(cell) != 0 || self.edges(cell) & 15 != 0 {
+            return false;
+        }
+        let back = opposite(dir);
+        let mut exits = self.free(cell) & !bit(back);
+        let mut only = None;
+        while exits != 0 {
+            let out = exits.trailing_zeros() as usize;
+            exits &= exits - 1;
+            let shape = bit(back) | bit(out);
+            if (shape == (bit(D) | bit(R)) && !self.shared.southeast[cell])
+                || (shape == (bit(D) | bit(L)) && !self.shared.southwest[cell])
+            {
+                continue;
+            }
+            let next = self.neighbor(cell, out);
+            let state = self.state(next);
+            if (state == mate || (state == 0 && (self.edges(next) & 15).count_ones() < 2))
+                && self.free(next) & bit(opposite(out)) != 0
+            {
+                if !FOLLOW_ONE || only.is_some() {
+                    return false;
+                }
+                only = Some(out);
+            }
+        }
+        only.is_none_or(|out| self.dead_entry::<false>(cell, out, mate))
+    }
+
+    #[cfg(feature = "endpoint-entry-lookahead")]
+    fn close_dead_entry(&mut self) -> bool {
+        // Keep the pair and end order stable across duplicate movement records.
+        let mut ends = [0u64; 8];
+        for &(_, id) in &self.moved_ends {
+            let rank = usize::from((id & 255) * 2 + (id >> 8));
+            ends[rank / 64] |= 1 << (rank % 64);
+        }
+        for (word, mut bits) in ends.into_iter().enumerate() {
+            while bits != 0 {
+                let rank = word * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let pair = rank / 2;
+                if self.done[pair] != 0 {
+                    continue;
+                }
+                let token = pair | ((rank & 1) << 8);
+                let cell = self.end_pos[token] as usize;
+                let exits = self.free(cell);
+                if exits.count_ones() != 2 || self.allowed_end_exits(cell, exits) != exits {
+                    continue;
+                }
+                let first = exits.trailing_zeros() as usize;
+                let second = (exits ^ bit(first)).trailing_zeros() as usize;
+                let mate = (token ^ 256) as u16;
+                let a = self.dead_entry::<true>(cell, first, mate);
+                let b = self.dead_entry::<true>(cell, second, mate);
+                if !a && !b {
+                    continue;
+                }
+                if a {
+                    self.set_noline(cell, first);
+                }
+                if b {
+                    self.set_noline(cell, second);
+                }
+                if a && b {
+                    self.fail();
+                } else {
+                    self.force_end(cell);
+                }
+                return true;
+            }
+        }
+        false
+    }
     stats_rule! { D2_RULE;
     fn force_end(&mut self, c: usize) {
         // D2 only extends a sole exit. E1-E3 run on reached ends and mates.
         let f = self.free(c);
+        #[cfg(feature = "endpoint-entry-lookahead")]
+        let f = self.allowed_end_exits(c, f);
         if f == 0 {
             self.fail_site(12);
         } else if f.is_power_of_two() {
@@ -1701,7 +1828,9 @@ impl<C: CutState> Board<C> {
         }
         let l = self.state(self.neighbor(c, L));
         let r = self.state(self.neighbor(c, R));
-        if active(l) && active(r) && l != (r ^ 256)
+        if active(l)
+            && active(r)
+            && l != (r ^ 256)
             && !self.pending_endpoint_corners[self.next_endpoint_corner..].contains(&(c as u16))
         {
             self.pending_endpoint_corners.push(c as u16);
@@ -1789,7 +1918,20 @@ impl<C: CutState> Board<C> {
     fn propagate(&mut self) -> bool {
         #[cfg(feature = "corner-lookahead")]
         if !C::CONSTRAINED {
+            #[cfg(not(feature = "endpoint-entry-lookahead"))]
             return self.propagate_corners();
+            #[cfg(feature = "endpoint-entry-lookahead")]
+            loop {
+                if !self.propagate_corners() {
+                    return false;
+                }
+                if self.remaining == 0 || !self.close_dead_entry() {
+                    return true;
+                }
+                if !self.consistent {
+                    return false;
+                }
+            }
         }
         self.propagate_base::<false>()
     }
@@ -2273,6 +2415,8 @@ impl<C: CutState> Board<C> {
     }
     stats_rule! { if alternative { UNDO_RULE } else { R_RULE };
     fn choose(&mut self, c: usize, zero: bool, alternative: bool) {
+        #[cfg(feature = "endpoint-entry-lookahead")]
+        self.moved_ends.clear();
         self.steps += 1;
         self.log(CURSOR, 0, self.cursor);
         self.cursor = (c + 1) as u16;
@@ -2564,6 +2708,35 @@ mod tests {
         b.in_queue.fill(false);
     }
 
+    #[cfg(feature = "endpoint-entry-lookahead")]
+    #[test]
+    fn unique_continuation_can_fail_one_cell_later() {
+        let mut b = board(&[".....", "1....", ".....", ".....", "....1"]);
+        let start = cell(&b, 2, 1);
+        let arrival = b.neighbor(start, R);
+        let next = b.neighbor(arrival, R);
+        let mate = b.state(start) ^ 256;
+        for side in [U, D] {
+            b.set_noline(arrival, side);
+            b.set_noline(next, side);
+        }
+        assert!(!b.dead_entry::<true>(start, R, mate));
+        b.set_noline(next, R);
+        assert!(!b.dead_entry::<false>(start, R, mate));
+        assert!(b.dead_entry::<true>(start, R, mate));
+    }
+
+    #[cfg(feature = "endpoint-entry-lookahead")]
+    #[test]
+    fn unique_continuation_can_reach_the_mate() {
+        let mut b = board(&[".....", "1.1..", "....."]);
+        let start = cell(&b, 2, 1);
+        let arrival = b.neighbor(start, R);
+        for side in [U, D] {
+            b.set_noline(arrival, side);
+        }
+        assert!(!b.dead_entry::<true>(start, R, b.state(start) ^ 256));
+    }
     #[cfg(feature = "corner-lookahead")]
     #[test]
     fn corner_trials_restore_the_parent_and_pending_candidates() {
@@ -2574,11 +2747,13 @@ mod tests {
             }
         }
         assert!(b.propagate_base::<false>());
-        b.pending_corners.extend([cell(&b, 1, 1) as u16, cell(&b, 1, 2) as u16]);
+        b.pending_corners
+            .extend([cell(&b, 1, 1) as u16, cell(&b, 1, 2) as u16]);
         b.next_corner = 1;
         #[cfg(feature = "endpoint-corner-lookahead")]
         {
-            b.pending_endpoint_corners.extend([cell(&b, 2, 1) as u16, cell(&b, 2, 2) as u16]);
+            b.pending_endpoint_corners
+                .extend([cell(&b, 2, 1) as u16, cell(&b, 2, 2) as u16]);
             b.next_endpoint_corner = 1;
         }
         let parent = b.snapshot();
@@ -2586,7 +2761,8 @@ mod tests {
         for c in 0..b.label.len() {
             for (side, allowed) in [(R, b.shared.southeast[c]), (L, b.shared.southwest[c])] {
                 let shape = bit(D) | bit(side);
-                if !allowed || b.state(c) != 0 || b.edges(c) & 15 != 0 || b.free(c) & shape != shape {
+                if !allowed || b.state(c) != 0 || b.edges(c) & 15 != 0 || b.free(c) & shape != shape
+                {
                     continue;
                 }
                 let failed = b.corner_fails(c, side);

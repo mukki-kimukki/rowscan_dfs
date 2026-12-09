@@ -6,6 +6,7 @@ description = "Row-scan DFS solver for Numberlink"
 license = "MIT"
 
 [features]
+endpoint-entry-lookahead = ["endpoint-corner-lookahead"]
 default = ["endpoint-corner-lookahead"]
 endpoint-corner-lookahead = ["corner-lookahead"]
 initial-corner-table = ["corner-lookahead"]

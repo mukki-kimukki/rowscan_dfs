@@ -83,7 +83,9 @@ fn ex3_d6_and_tiny_collision_table() {
             ..Options::none()
         },
     );
-    let expected_steps = if cfg!(feature = "endpoint-corner-lookahead") {
+    let expected_steps = if cfg!(feature = "endpoint-entry-lookahead") {
+        66_448
+    } else if cfg!(feature = "endpoint-corner-lookahead") {
         71_864
     } else if cfg!(feature = "corner-lookahead") {
         74_502

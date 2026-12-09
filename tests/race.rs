@@ -152,7 +152,9 @@ fn frontier_width_limits_race_candidates() {
 #[test]
 fn cli_zero_candidates_preserves_existing_output() {
     // Captured before candidate filtering was added. Only wall-clock lines vary.
-    let expected = if cfg!(feature = "endpoint-corner-lookahead") {
+    let expected = if cfg!(feature = "endpoint-entry-lookahead") {
+        include_str!("fixtures/race_endpoint_entries.txt")
+    } else if cfg!(feature = "endpoint-corner-lookahead") {
         include_str!("fixtures/race_endpoint_corners.txt")
     } else if cfg!(feature = "corner-lookahead") {
         include_str!("fixtures/race_open_corners.txt")

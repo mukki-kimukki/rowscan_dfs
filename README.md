@@ -24,12 +24,20 @@ left and right neighbors are active endpoints of different pairs. Both use
 one-ply lookahead in the current scan orientation. The initial corner table is
 off by default.
 
-| Cargo flags | Corner lookahead |
+| Cargo flags | Lookahead rules |
 | --- | --- |
 | (default) | Two-edge corners and selected three-edge cells |
+| `--features endpoint-entry-lookahead` | Default corner rules plus a two-cell entry check on moved numbered ends |
 | `--features initial-corner-table` | Default lookahead, plus a root failure table for two-edge corners |
 | `--no-default-features --features corner-lookahead` | Two-edge corners only |
 | `--no-default-features` | Original propagation |
+
+The endpoint entry check runs after ordinary and corner propagation settle. For a
+numbered end with two exits, it rules out turns blocked at the next diagonal.
+For an exit into an untouched blank, it checks the possible continuations. If
+exactly one continuation remains, it checks the next cell as well. Reaching
+the mate or a partially drawn anonymous line keeps the exit open. When only
+one exit survives, the solver draws it and resumes propagation.
 
 The raw edge/cell-constrained query uses ordinary degree propagation in every
 configuration.
