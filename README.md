@@ -95,6 +95,14 @@ the rule. Direction selection still uses the normal progress estimate.
 Fixed-direction searches and searches with explicit wiring constraints skip
 the probe. Short probe budgets can miss rare hits.
 
+For regression testing, run `cargo test --release` and
+`cargo test --release --features race-rim`. The feature tests exercise a
+saturated slot, an impossible crossing, a repeated check, and qualification
+by a losing candidate. To benchmark a larger case explicitly, enable the
+feature and run `--race 1 --threads 8 --cut 25 --memo 26 --max-solutions 2`
+on the [25×25 perimeter puzzle](https://puzz.link/p?numlin/25/25/ra1zp9zm3zhbn5jandj7uczznelbzzieldyczg8w6zzx7zu2i9zzzx6zu8m4p5zzzm3124t).
+Record probe checks, hits, selected direction and total elapsed time.
+
 Direction racing retains up to eight separate memo tables, so its nominal table
 memory can reach 4 GiB at the default memo setting. Losing tables are released
 before continuation. Use a smaller `--memo` value when memory is limited.
