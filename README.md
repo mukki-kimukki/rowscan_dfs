@@ -78,6 +78,23 @@ a scan direction chosen automatically by the clue-position heuristic.
 | `--cube-probes P` | Estimate cube weights with P deterministic random probes per cube; default 0. Requires cube mode. |
 | `-h`, `--help` | Show usage and defaults. |
 
+Build with `cargo build --release --features race-rim` to sample an additional
+perimeter rule during a native direction race, for example
+`rowscan_dfs --race 1 --threads 8 reference/ex3.txt`. The probe checks the
+first eligible position and then every 400 eligible visits in each candidate.
+It considers straight rays of up to five cells between a numbered endpoint
+and the edge of the board. If alternating rim contacts require more lines to
+cross a ray than can fit, the position fails. When each cell must carry a
+different crossing line, the solver draws the missing perpendicular edges.
+
+The CLI reports the total sampled positions and hits across the directions
+and rounds that ran. One hit means a new edge or a contradiction in a sampled
+position. Any hit qualifies the rule for the winning direction's continuation,
+including work donated to other threads. With zero hits the continuation skips
+the rule. Direction selection still uses the normal progress estimate.
+Fixed-direction searches and searches with explicit wiring constraints skip
+the probe. Short probe budgets can miss rare hits.
+
 Direction racing retains up to eight separate memo tables, so its nominal table
 memory can reach 4 GiB at the default memo setting. Losing tables are released
 before continuation. Use a smaller `--memo` value when memory is limited.

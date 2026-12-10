@@ -270,6 +270,9 @@ mod query;
 pub use query::{solve_query, solve_race_query, SolutionQuery};
 #[path = "race.rs"]
 mod race;
+#[cfg(feature = "race-rim")]
+#[path = "rim.rs"]
+mod rim;
 #[path = "wide.rs"]
 mod wide;
 pub use cubes::{
@@ -343,6 +346,8 @@ impl CutState for CutCapacity {
 /// Mutable state is worker-owned; immutable tables are shared across donations.
 #[derive(Clone)]
 struct Board<C: CutState = NoCut> {
+    #[cfg(feature = "race-rim")]
+    rim_probe: Option<rim::RimProbe>,
     shared: Arc<Shared>,
     offsets: [isize; 4],
     edge: Vec<u8>,
@@ -582,6 +587,8 @@ impl<C: CutState> Board<C> {
         let shared = Arc::new(Shared::new::<C>(p));
         let n = shared.clue.len();
         let mut b = Self {
+            #[cfg(feature = "race-rim")]
+            rim_probe: None,
             offsets: shared.offsets,
             shared,
             edge: vec![0xf0; n],

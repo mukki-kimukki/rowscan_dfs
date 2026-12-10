@@ -254,6 +254,9 @@ fn run() -> Result<(), String> {
             .map(|budget| solve_race_query(&puzzle, budget, &options, &query))
             .transpose()?;
         if let Some(ref race) = raced {
+            #[cfg(feature = "race-rim")]
+            println!("rim probe checks: {}\nrim probe hits: {}\nrim qualified: {}",
+                race.rim_checks_hits.0, race.rim_checks_hits.1, race.rim_checks_hits.1 != 0);
             for candidate in &race.candidates {
                 println!(
                     "[race] direction {}: steps {} progress {:.9} est {:.3}{}{}",
