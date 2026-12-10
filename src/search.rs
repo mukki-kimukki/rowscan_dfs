@@ -1339,16 +1339,16 @@ impl<C: CutState> Board<C> {
                 }
                 if d != 0 {
                     if mate(r, d) {
-                        self.set_noline(c, L);
+                        self.close_zero_side(c, L);
                     } else if mate(l, d) {
-                        self.set_noline(c, R);
+                        self.close_zero_side(c, R);
                     } else {
                         self.make_unused(c);
                     }
                 } else if !z {
-                    self.set_noline(c, L);
+                    self.close_zero_side(c, L);
                 } else if !a {
-                    self.set_noline(c, R);
+                    self.close_zero_side(c, R);
                 }
             }
             0x20 => {
@@ -1356,15 +1356,15 @@ impl<C: CutState> Board<C> {
                     return;
                 }
                 if mate(l, u) {
-                    self.set_noline(c, D);
+                    self.close_zero_side(c, D);
                     return;
                 }
                 if d == 0 {
                     if !z {
-                        self.set_noline(c, L);
+                        self.close_zero_side(c, L);
                     }
                 } else if mate(l, d) {
-                    self.set_noline(c, U);
+                    self.close_zero_side(c, U);
                 } else if mate(u, d) {
                     self.straight(c, U, D);
                 } else {
@@ -1388,9 +1388,9 @@ impl<C: CutState> Board<C> {
                     return;
                 }
                 if mate(r, u) {
-                    self.set_noline(c, L);
+                    self.close_zero_side(c, L);
                 } else if mate(l, u) {
-                    self.set_noline(c, R);
+                    self.close_zero_side(c, R);
                 } else {
                     self.make_unused(c);
                 }
@@ -1416,19 +1416,19 @@ impl<C: CutState> Board<C> {
                     return;
                 }
                 if mate(r, u) {
-                    self.set_noline(c, D);
+                    self.close_zero_side(c, D);
                     return;
                 }
                 if d != 0 {
                     if mate(r, d) {
-                        self.set_noline(c, U);
+                        self.close_zero_side(c, U);
                     } else if mate(u, d) {
                         self.straight(c, U, D);
                     } else {
                         self.make_unused(c);
                     }
                 } else if !a {
-                    self.set_noline(c, R);
+                    self.close_zero_side(c, R);
                 }
             }
             0x90 => {
@@ -1459,6 +1459,12 @@ impl<C: CutState> Board<C> {
         }
     }
     }
+    // Only materialize the originating cell for requeue when a C rule fires.
+    #[cfg_attr(target_arch = "x86_64", inline(never))]
+    fn close_zero_side(&mut self, c: usize, d: usize) {
+        self.set_noline(c, d);
+    }
+    #[cfg_attr(target_arch = "x86_64", inline(never))]
     fn straight(&mut self, c: usize, a: usize, b: usize) {
         // C4: K. Unlike degree propagation this chooses use over isolation.
         self.set_line(c, a);
