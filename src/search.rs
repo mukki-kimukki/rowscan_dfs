@@ -67,7 +67,6 @@ const LABEL: u16 = 1;
 const END: u16 = 2;
 const DONE: u16 = 3;
 const CURSOR: u16 = 4;
-const MARK: u16 = 5;
 const LINE_EDGE: u16 = 6;
 const WALL_EDGE: u16 = 7;
 fn bit(d: usize) -> u8 {
@@ -205,7 +204,6 @@ macro_rules! search_loop {
                     }
                 } else if let Some((c, zero)) = $self.next_cell() {
                     let checkpoint = $self.trail.len();
-                    $self.log(MARK, 0, 0);
                     $self.choices.push(Choice {
                         trail_len: checkpoint,
                         cell: c as u16,
@@ -250,7 +248,6 @@ macro_rules! search_loop {
                     $self.dirty.fill(0);
                     $self.dirty_pairs = 0;
                     $self.choices.last_mut().unwrap().taken = 1;
-                    $self.log(MARK, 0, 0);
                     $self.choose(c, zero, true);
                     $good = propagate_optional!($self, $DIAG);
                     break;
@@ -680,7 +677,7 @@ impl<C: CutState> Board<C> {
         let entry = (hi << 16) | (((old & 0xfff) as u32) << 4) | kind as u32;
         let len = self.trail.len();
         // Along a branch, edges and labels are monotone: at most 4n edge,
-        // 2n label, n end, n cursor, n mark and pairs done entries coexist.
+        // 2n label, n end, n cursor and pairs done entries coexist.
         // Board::new reserves 128n entries, well above that bound.
         debug_assert!(len < self.trail.capacity());
         unsafe {
@@ -827,7 +824,6 @@ impl<C: CutState> Board<C> {
                     }
                 }
                 CURSOR => self.cursor = old,
-                MARK => {}
                 _ => unreachable!(),
             }
         }
