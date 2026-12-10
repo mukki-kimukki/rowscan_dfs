@@ -732,6 +732,7 @@ impl<C: CutState> Board<C> {
         self.end_pos[id as usize] = c as u16;
         self.dirty_end(id);
     }
+    #[inline(always)]
     fn enqueue(&mut self, c: usize) {
         debug_assert!(c < self.in_queue.len());
         if self.state(c) & INSIDE == 0 && !unsafe { *self.in_queue.get_unchecked(c) } {
@@ -1645,6 +1646,8 @@ impl<C: CutState> Board<C> {
         // G1 then G2: D. Only contradictions, no speculative edge choices.
         self.regions()
     }
+    // Separate contour scratch from the live queue cursor and cell state.
+    #[cfg_attr(target_arch = "x86_64", inline(never))]
     fn regions(&mut self) -> bool {
         if C::WIDE || (C::CONSTRAINED && self.done.len() > 64) {
             return self.regions_wide();
