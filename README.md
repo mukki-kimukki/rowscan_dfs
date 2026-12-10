@@ -90,6 +90,14 @@ new anonymous segments acquire a number through ordinary propagation.
 Use `--features initial-rim,race-rim` to combine initial crossings with the
 sampled check below. The two features can be measured independently.
 
+Build with `cargo build --release --features rim-owners` to enable both rules
+and keep proven owners during search. At startup, a slot with one possible
+owner is reserved for that number. During a race check, if the missing paths
+exactly fill the remaining slots, their order along the rim fixes their order
+along the ray. The solver reserves those cells and draws their perpendicular
+edges. Assigning a reserved cell to another number or marking it unused rejects
+the branch. Backtracking restores the previous reservations.
+
 Build with `cargo build --release --features race-rim` to sample an additional
 perimeter rule during a native direction race, for example
 `rowscan_dfs --race 1 --threads 8 reference/ex3.txt`. The probe checks the
@@ -101,14 +109,15 @@ different crossing line, the solver draws the missing perpendicular edges.
 
 The CLI reports the total sampled positions and hits across the directions
 and rounds that ran. One hit means a new edge or a contradiction in a sampled
-position. Any hit qualifies the rule for the winning direction's continuation,
+position. With `rim-owners`, a new reservation also counts as a hit.
+Any hit qualifies the rule for the winning direction's continuation,
 including work donated to other threads. With zero hits the continuation skips
 the rule. Direction selection still uses the normal progress estimate.
 Fixed-direction searches and searches with explicit wiring constraints skip
 the probe. Short probe budgets can miss rare hits.
 
-For regression testing, run `cargo test --release` and the feature configurations `initial-rim`, `race-rim`, and
-`initial-rim,race-rim` using `cargo test --release --features FEATURES`. The feature tests exercise a
+For regression testing, run `cargo test --release` and the feature configurations `initial-rim`, `race-rim`,
+`initial-rim,race-rim` and `rim-owners` using `cargo test --release --features FEATURES`. The feature tests exercise a
 saturated slot, an impossible crossing, a repeated check, and qualification
 by a losing candidate. To benchmark a larger case explicitly, enable the
 feature and run `--race 1 --threads 8 --cut 25 --memo 26 --max-solutions 2`
