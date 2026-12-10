@@ -841,6 +841,10 @@ impl<C: CutState> Board<C> {
     }
     #[inline(always)]
     fn set_noline(&mut self, c: usize, d: usize) {
+        self.close_side::<true>(c, d);
+    }
+    #[inline(always)]
+    fn close_side<const NOTIFY_ORIGIN: bool>(&mut self, c: usize, d: usize) {
         if !self.consistent {
             return;
         }
@@ -863,7 +867,9 @@ impl<C: CutState> Board<C> {
         debug_assert!(c < self.edge.len() && q < self.edge.len());
         unsafe { *self.edge.get_unchecked_mut(c) = e | (m << 4) };
         unsafe { *self.edge.get_unchecked_mut(q) |= r << 4 };
-        self.enqueue(c);
+        if NOTIFY_ORIGIN {
+            self.enqueue(c);
+        }
         self.enqueue(q);
         for v in [self.state(c), self.state(q)] {
             if active(v) {
@@ -897,14 +903,19 @@ impl<C: CutState> Board<C> {
         debug_assert!(c < self.edge.len() && q < self.edge.len());
         unsafe { *self.edge.get_unchecked_mut(c) = e | m };
         unsafe { *self.edge.get_unchecked_mut(q) |= r };
-        self.enqueue(c);
-        self.enqueue(q);
         // Labelled insertions move an end or finish its pair below; those
         // events dirty the final exits. The old positions need no G1 seed.
         // D3 / S1: saturation precedes the geometric segment rules. NoLine
         // writes do not change either degree, so reuse the incident-cell gates.
         let c_one = self.shared.clue[c] == 0 && (self.edges(c) & 15).is_power_of_two();
         let q_one = self.shared.clue[q] == 0 && (self.edges(q) & 15).is_power_of_two();
+        // Saturated ends need no degree work. Leave existing FIFO entries alone.
+        if c_one {
+            self.enqueue(c);
+        }
+        if q_one {
+            self.enqueue(q);
+        }
         if !c_one {
             #[cfg(feature = "stats")]
             let previous = self.stats.enter(S_RULE + d);
@@ -964,7 +975,7 @@ impl<C: CutState> Board<C> {
         while free != 0 {
             let d = free.trailing_zeros() as usize;
             free &= free - 1;
-            self.set_noline(c, d);
+            self.close_side::<false>(c, d);
         }
     }
     #[cfg(test)]
