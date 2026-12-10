@@ -78,6 +78,18 @@ a scan direction chosen automatically by the clue-position heuristic.
 | `--cube-probes P` | Estimate cube weights with P deterministic random probes per cube; default 0. Requires cube mode. |
 | `-h`, `--help` | Show usage and defaults. |
 
+Build with `--features initial-rim` to draw provable crossings before the first
+search step. This also works with a fixed direction. When distinct numbered
+paths need every cell of a straight cut to the rim, the solver draws both
+perpendicular edges at each ordinary cell in the cut. Possible owners are
+narrowed during this initial deduction. For example, on the 25×25 perimeter
+puzzle the leftmost cell of row 17 must carry line 1 vertically. Its reserved
+slot can then help prove another crossing. The board retains the drawn edges;
+new anonymous segments acquire a number through ordinary propagation.
+
+Use `--features initial-rim,race-rim` to combine initial crossings with the
+sampled check below. The two features can be measured independently.
+
 Build with `cargo build --release --features race-rim` to sample an additional
 perimeter rule during a native direction race, for example
 `rowscan_dfs --race 1 --threads 8 reference/ex3.txt`. The probe checks the
@@ -95,8 +107,8 @@ the rule. Direction selection still uses the normal progress estimate.
 Fixed-direction searches and searches with explicit wiring constraints skip
 the probe. Short probe budgets can miss rare hits.
 
-For regression testing, run `cargo test --release` and
-`cargo test --release --features race-rim`. The feature tests exercise a
+For regression testing, run `cargo test --release` and the feature configurations `initial-rim`, `race-rim`, and
+`initial-rim,race-rim` using `cargo test --release --features FEATURES`. The feature tests exercise a
 saturated slot, an impossible crossing, a repeated check, and qualification
 by a losing candidate. To benchmark a larger case explicitly, enable the
 feature and run `--race 1 --threads 8 --cut 25 --memo 26 --max-solutions 2`

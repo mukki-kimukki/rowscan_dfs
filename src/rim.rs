@@ -13,24 +13,7 @@ pub(super) struct RimProbe {
     pub(super) hits: u64,
 }
 
-#[derive(Clone, Copy, Default)]
-struct Labels([u128; 2]);
-
-impl Labels {
-    fn insert(&mut self, n: usize) {
-        self.0[n / 128] |= 1 << (n % 128);
-    }
-    fn remove(&mut self, n: usize) {
-        self.0[n / 128] &= !(1 << (n % 128));
-    }
-    fn intersect(self, other: Self) -> Self {
-        Self([self.0[0] & other.0[0], self.0[1] & other.0[1]])
-    }
-    fn len(self) -> usize {
-        (self.0[0].count_ones() + self.0[1].count_ones()) as usize
-    }
-}
-
+use super::rim_geometry::{perimeter, Labels};
 enum Deduction {
     Impossible,
     Edges(Vec<(usize, usize)>),
@@ -42,11 +25,7 @@ impl<C: CutState> Board<C> {
         if C::CONSTRAINED || w < 2 || h < 2 {
             return;
         }
-        let mut rim = Vec::with_capacity(2 * (w + h) - 4);
-        rim.extend((1..=w).map(|x| s + x));
-        rim.extend((2..=h).map(|y| y * s + w));
-        rim.extend((1..w).rev().map(|x| h * s + x));
-        rim.extend((2..h).rev().map(|y| y * s + 1));
+        let rim = perimeter(w, h, s);
         self.rim_probe = Some(RimProbe {
             rim: rim.into(),
             skip: 0,
@@ -193,7 +172,7 @@ mod tests {
     use crate::Puzzle;
     fn fixture() -> Board {
         let p = Puzzle::parse("-----\n..1..\n.....\n.2...\n.....\n.1.2.\n-----\n").unwrap();
-        let mut b = Board::new(&p);
+        let mut b = Board::new_unseeded(&p);
         b.begin_rim_probe();
         b
     }

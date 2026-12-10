@@ -273,6 +273,12 @@ mod race;
 #[cfg(feature = "race-rim")]
 #[path = "rim.rs"]
 mod rim;
+#[cfg(any(feature="initial-rim",feature="race-rim"))]
+#[path="rim_geometry.rs"]
+mod rim_geometry;
+#[cfg(feature="initial-rim")]
+#[path="initial_rim.rs"]
+mod initial_rim;
 #[path = "wide.rs"]
 mod wide;
 pub use cubes::{
@@ -584,6 +590,12 @@ impl Shared {
 
 impl<C: CutState> Board<C> {
     fn new(p: &Puzzle) -> Self {
+        let board=Self::new_unseeded(p);
+        #[cfg(feature="initial-rim")]
+        let board={let mut board=board; board.seed_initial_rim(); board};
+        board
+    }
+    fn new_unseeded(p: &Puzzle) -> Self {
         let shared = Arc::new(Shared::new::<C>(p));
         let n = shared.clue.len();
         let mut b = Self {
@@ -2338,7 +2350,8 @@ mod tests {
             rows.join("\n"),
             "-".repeat(w)
         );
-        Board::new(&Puzzle::parse(&text).unwrap())
+        // Rule-level fixtures construct their own local edge state.
+        Board::new_unseeded(&Puzzle::parse(&text).unwrap())
     }
     fn cell(b: &Board, y: usize, x: usize) -> usize {
         y * b.shared.stride + x
