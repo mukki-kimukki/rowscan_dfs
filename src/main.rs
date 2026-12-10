@@ -341,6 +341,12 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 fn main() {
+    #[cfg(feature = "owner-stats")]
+    struct Report;
+    #[cfg(feature = "owner-stats")]
+    impl Drop for Report { fn drop(&mut self) { eprintln!("rim owner [initial, live, only, label conflicts, reservation conflicts]: {:?}", rowscan_dfs::owner_counts()); } }
+    #[cfg(feature = "owner-stats")]
+    let _report = Report;
     if let Err(e) = run() {
         eprintln!("rowscan_dfs: {e}");
         process::exit(2);

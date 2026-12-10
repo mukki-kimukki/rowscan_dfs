@@ -273,6 +273,10 @@ mod race;
 #[cfg(feature = "race-rim")]
 #[path = "rim.rs"]
 mod rim;
+#[cfg(feature = "owner-stats")]
+pub(crate) fn owner_counts() -> [u64; 5] {
+    std::array::from_fn(|i| rim::COUNTS[i].load(std::sync::atomic::Ordering::Relaxed))
+}
 #[cfg(any(feature="initial-rim",feature="race-rim"))]
 #[path="rim_geometry.rs"]
 mod rim_geometry;
@@ -354,6 +358,8 @@ impl CutState for CutCapacity {
 struct Board<C: CutState = NoCut> {
     #[cfg(feature = "race-rim")]
     rim_probe: Option<rim::RimProbe>,
+    #[cfg(feature = "rim-owners")]
+    rim_owner: Vec<u8>,
     shared: Arc<Shared>,
     offsets: [isize; 4],
     edge: Vec<u8>,
@@ -601,6 +607,8 @@ impl<C: CutState> Board<C> {
         let mut b = Self {
             #[cfg(feature = "race-rim")]
             rim_probe: None,
+            #[cfg(feature = "rim-owners")]
+            rim_owner: Vec::new(),
             offsets: shared.offsets,
             shared,
             edge: vec![0xf0; n],
@@ -722,6 +730,14 @@ impl<C: CutState> Board<C> {
             self.stats.label_writes += 1;
             if old != WALL && old & INSIDE != 0 {
                 self.stats.internal_relabels += 1;
+            }
+        }
+        #[cfg(feature = "rim-owners")]
+        if old == 0 && !self.rim_owner.is_empty() {
+            let owner = self.rim_owner[c];
+            if owner != 0 && (v == WALL || v as u8 != owner) {
+                if self.consistent { rim::count_owner(3); }
+                self.fail();
             }
         }
         self.log(LABEL, c, old);
@@ -846,6 +862,8 @@ impl<C: CutState> Board<C> {
                     }
                 }
                 CURSOR => self.cursor = old,
+                #[cfg(feature = "rim-owners")]
+                8 => self.rim_owner[index] = old as u8,
                 MARK => {}
                 _ => unreachable!(),
             }

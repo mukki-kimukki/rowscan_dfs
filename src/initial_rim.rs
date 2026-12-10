@@ -178,7 +178,12 @@ impl<C: CutState> Board<C> {
 
     pub(super) fn seed_initial_rim(&mut self) {
         let mut edges = Vec::new();
-        for (c, axis, _) in self.initial_rim_slots() {
+        for (c, axis, _owners) in self.initial_rim_slots() {
+            #[cfg(feature = "rim-owners")]
+            if _owners.len() == 1 {
+                let owner = (1..self.done.len()).find(|&n| _owners.contains(n)).unwrap();
+                if self.reserve_rim_owner(c, owner as u8) { super::rim::count_owner(0); }
+            }
             for d in 0..4 {
                 if axis & (1 << d) != 0 {
                     let n = self.neighbor(c, d);

@@ -16,10 +16,35 @@ pub(super) struct RimProbe {
 use super::rim_geometry::{perimeter, Labels};
 enum Deduction {
     Impossible,
-    Edges(Vec<(usize, usize)>),
+    Edges(Vec<(usize, usize)>, Vec<(usize, u8)>),
 }
 
 impl<C: CutState> Board<C> {
+    #[cfg(feature = "rim-owners")]
+    pub(super) fn reserve_rim_owner(&mut self, c: usize, owner: u8) -> bool {
+        let label = self.state(c);
+        if label != 0 {
+            if label == WALL || label as u8 != owner {
+                self.fail();
+                return true;
+            }
+            return false;
+        }
+        if self.rim_owner.is_empty() {
+            self.rim_owner.resize(self.edge.len(), 0);
+        }
+        let old = self.rim_owner[c];
+        if old == owner { return false; }
+        if old != 0 || self.done[owner as usize] != 0 {
+            count_owner(4);
+            self.fail();
+        } else {
+            self.log(8, c, 0);
+            self.rim_owner[c] = owner;
+        }
+        true
+    }
+
     pub(super) fn begin_rim_probe(&mut self) {
         let (w, h, s) = (self.shared.width, self.shared.height, self.shared.stride);
         if C::CONSTRAINED || w < 2 || h < 2 {
@@ -47,8 +72,19 @@ impl<C: CutState> Board<C> {
         let result = self.rim_deduction(&self.rim_probe.as_ref().unwrap().rim);
         match result {
             Deduction::Impossible => self.fail(),
-            Deduction::Edges(edges) => {
-                if edges.is_empty() {
+            Deduction::Edges(edges, _owners) => {
+                let mut _reserved = false;
+                #[cfg(feature = "rim-owners")]
+                for (c, owner) in _owners {
+                    if self.reserve_rim_owner(c, owner) {
+                        count_owner(1);
+                        _reserved = true;
+                        if !self.consistent { break; }
+                    }
+                }
+                #[cfg(feature = "rim-owners")]
+                if _reserved && edges.is_empty() { count_owner(2); }
+                if edges.is_empty() && !_reserved {
                     return false;
                 }
                 for (c, d) in edges {
@@ -70,6 +106,8 @@ impl<C: CutState> Board<C> {
             })
             .collect();
         let mut edges = Vec::new();
+        #[allow(unused_mut)]
+        let mut owners = Vec::new();
         for &(anchor, owner) in &contacts {
             if self.done[owner] != 0 {
                 continue;
@@ -124,6 +162,36 @@ impl<C: CutState> Board<C> {
                     if needed.len() > free {
                         return Deduction::Impossible;
                     }
+                    // Once each missing path needs its own free slot, disjoint
+                    // paths must appear in the same order from the anchor on
+                    // either open rim arc and from the start along the ray.
+                    #[cfg(feature = "rim-owners")]
+                    if free > 0 && free == needed.len() {
+                        let mut ordered = [0u8; MAX_RAY];
+                        let mut used = Labels::default();
+                        let mut i = 0;
+                        for &(_, k) in contacts.iter().filter(|&&(p, _)| p > anchor)
+                            .chain(contacts.iter().take_while(|&&(p, _)| p < anchor)) {
+                            if needed.contains(k) && !used.contains(k) {
+                                ordered[i] = k as u8;
+                                i += 1;
+                                used.insert(k);
+                                if i == free { break; }
+                            }
+                        }
+                        debug_assert_eq!(i, free);
+                        for (&c, &k) in slots.iter().filter(|&&c| self.state(c) == 0).zip(&ordered) {
+                            owners.push((c, k));
+                            for t in [(d + 1) % 4, (d + 3) % 4] {
+                                let e = self.edges(c);
+                                if e & (bit(t) << 4) != 0 { return Deduction::Impossible; }
+                                if e & bit(t) == 0 {
+                                    let n = self.neighbor(c,t);
+                                    edges.push(if c < n { (c,t) } else { (n,opposite(t)) });
+                                }
+                            }
+                        }
+                    }
                     // Each slot must carry a different line. Ordinary cells cannot
                     // turn along the ray: the next slot, endpoint or wall blocks it.
                     if demand != len || slots.iter().any(|&c| self.shared.clue[c] != 0) {
@@ -146,7 +214,7 @@ impl<C: CutState> Board<C> {
         }
         edges.sort_unstable();
         edges.dedup();
-        Deduction::Edges(edges)
+        Deduction::Edges(edges, owners)
     }
 
     // Same clockwise order as begin_rim_probe, counting each corner once.
@@ -164,6 +232,15 @@ impl<C: CutState> Board<C> {
             2 * w + h - 3 + h - y
         }
     }
+}
+
+#[cfg(feature = "owner-stats")]
+pub(crate) static COUNTS: [std::sync::atomic::AtomicU64; 5] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+#[cfg(feature = "rim-owners")]
+pub(super) fn count_owner(_i: usize) {
+    #[cfg(feature = "owner-stats")]
+    COUNTS[_i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[cfg(test)]
@@ -206,5 +283,37 @@ mod tests {
         for (rank, &c) in p.rim.iter().enumerate() {
             assert_eq!(b.rim_rank(c), rank);
         }
+    }
+}
+
+#[cfg(all(test, feature = "rim-owners"))]
+mod owner_tests {
+    use super::*;
+    use crate::Puzzle;
+
+    #[test]
+    fn ordered_crossings_and_branch_local_owners() {
+        let puzzle = Puzzle::parse("-------\n12.....\n.......\n.......\n..3....\n.......\n.......\n12..3..\n-------\n").unwrap();
+        let mut board = Board::<super::super::NoCut>::new_unseeded(&puzzle);
+        board.begin_rim_probe();
+        let outer = 4 * board.shared.stride + 1;
+        let inner = outer + 1;
+        let root = board.trail.len();
+        assert!(board.apply_sampled_rim());
+        assert!(board.consistent);
+        assert_eq!((board.rim_owner[inner], board.rim_owner[outer]), (2, 1));
+        assert_eq!((board.edges(inner) & 5, board.edges(outer) & 5), (5, 5));
+        let parent = board.trail.len();
+        let mut worker = board.snapshot();
+        worker.put_label(inner, 1);
+        assert!(!worker.consistent);
+        worker.rollback_to(parent);
+        worker.put_label(inner, 2);
+        assert!(worker.consistent);
+        assert_eq!(board.state(inner), 0);
+        worker.rollback_to(root);
+        assert_eq!((worker.rim_owner[inner], worker.rim_owner[outer]), (0, 0));
+        assert_eq!(worker.edges(inner) & 5, 0);
+        assert_eq!(board.rim_owner[inner], 2);
     }
 }
