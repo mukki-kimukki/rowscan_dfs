@@ -1162,8 +1162,11 @@ impl<C: CutState> Board<C> {
                 }
             }
         }
-        // D: isolation of an unused vertex is mandatory.
-        for d in 0..4 {
+        // D: isolate the unused vertex in the original U/R/D/L order.
+        let mut free = self.free(c);
+        while free != 0 {
+            let d = free.trailing_zeros() as usize;
+            free &= free - 1;
             self.set_noline(c, d);
         }
     }
@@ -2807,6 +2810,33 @@ mod tests {
             assert!(!b.consistent, "ray={ray}");
         }
     }
+    #[test]
+    fn unused_closes_only_free_sides_in_order() {
+        for mask in 0u8..16 {
+            let mut b = board(&["1..", "...", "..1"]);
+            let c = cell(&b, 2, 2);
+            for d in 0..4 {
+                if mask & bit(d) != 0 {
+                    b.set_noline(c, d);
+                }
+            }
+            let checkpoint = b.trail.len();
+            b.make_unused(c);
+            assert!(b.consistent);
+            assert_eq!(b.edges(c), 0xf0);
+            let closed: Vec<_> = b.trail[checkpoint..].iter()
+                .filter(|&&e| (e & 15) == WALL_EDGE as u32)
+                .map(|&e| (e >> 16) as usize)
+                .collect();
+            let expected: Vec<_> = (0..4).filter(|&d| mask & bit(d) == 0)
+                .map(|d| c * 4 + d).collect();
+            assert_eq!(closed, expected);
+            b.rollback_to(checkpoint);
+            assert_eq!(b.edges(c), mask << 4);
+            assert_eq!(b.state(c), 0);
+        }
+    }
+
     #[test]
     fn w4_unused_ray_stops_at_unknown() {
         let mut b = board(&["1...1"]);
