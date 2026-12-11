@@ -1711,8 +1711,20 @@ impl<C: CutState> Board<C> {
 
     #[cfg(feature = "endpoint-entry-lookahead")]
     fn close_dead_entry(&mut self) -> bool {
-        // Keep the pair and end order stable across duplicate movement records.
-        let mut ends = [0u64; 8];
+        if self.moved_ends.is_empty() {
+            return false;
+        }
+        if C::WIDE {
+            self.check_moved_ends::<8>()
+        } else {
+            self.check_moved_ends::<2>()
+        }
+    }
+
+    #[cfg(feature = "endpoint-entry-lookahead")]
+    fn check_moved_ends<const WORDS: usize>(&mut self) -> bool {
+        // The narrow solver has at most 63 pairs with two ranks each.
+        let mut ends = [0u64; WORDS];
         for &(_, id) in &self.moved_ends {
             let rank = usize::from((id & 255) * 2 + (id >> 8));
             ends[rank / 64] |= 1 << (rank % 64);
