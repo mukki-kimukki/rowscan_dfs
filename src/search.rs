@@ -70,8 +70,11 @@ const LABEL: u16 = 1;
 const END: u16 = 2;
 const DONE: u16 = 3;
 const CURSOR: u16 = 4;
-const LINE_EDGE: u16 = 6;
-const WALL_EDGE: u16 = 7;
+#[cfg(feature = "rim-owners")]
+const RIM_OWNER: u16 = 5;
+// Edge records store c * 8 + bit position in the index, and q in the
+// old-value field. The reverse side always flips bit 1 of the position.
+const EDGE_BIT: u16 = 7;
 fn bit(d: usize) -> u8 {
     1 << d
 }
@@ -752,15 +755,15 @@ impl<C: CutState> Board<C> {
         !(e | (e >> 4)) & 15
     }
     fn log(&mut self, kind: u16, index: usize, old: u16) {
-        // A 64x64 board needs 13-bit positions: spill bit 12 into the unused
-        // top index bit. Cell indices themselves fit in 13 bits. Still one u32.
+        // One u32: 16-bit index | 13-bit old position or value | 3-bit tag.
+        // A 64x64 board including its sentinel ring needs all 13 position bits.
         #[cfg(feature = "stats")]
         {
             self.stats.trail_entries += 1;
             self.stats.trail_peak = self.stats.trail_peak.max(self.trail.len() as u64 + 1);
         }
-        let hi = index as u32 | (((old as u32) >> 12) << 15);
-        let entry = (hi << 16) | (((old & 0xfff) as u32) << 4) | kind as u32;
+        debug_assert!(index <= u16::MAX as usize && old < 8192 && kind < 8);
+        let entry = ((index as u32) << 16) | ((old as u32) << 3) | kind as u32;
         let len = self.trail.len();
         // Along a branch, edges and labels are monotone: at most 4n edge,
         // 2n label, n end, n cursor and pairs done entries coexist.
@@ -871,9 +874,9 @@ impl<C: CutState> Board<C> {
         // Restoration never appends to the trail. Keep its length stable
         // until the whole suffix has been replayed in reverse.
         for &e in self.trail[checkpoint..].iter().rev() {
-            let kind = (e & 15) as u16;
-            let index = ((e >> 16) & 0x7fff) as usize;
-            let old = (((e >> 4) & 0xfff) | ((e >> 31) << 12)) as u16;
+            let kind = (e & 7) as u16;
+            let index = (e >> 16) as usize;
+            let old = (e as u16) >> 3;
             match kind {
                 EDGE => {
                     debug_assert!(index < self.edge.len());
@@ -885,15 +888,15 @@ impl<C: CutState> Board<C> {
                         Self::mark_dirty(&mut self.dirty, &mut self.dirty_pairs, id);
                     }
                 }
-                LINE_EDGE | WALL_EDGE => {
-                    let c = index >> 2;
-                    let d = index & 3;
-                    let q = self.neighbor(c, d);
-                    let shift = if kind == WALL_EDGE { 4 } else { 0 };
+                EDGE_BIT => {
+                    let c = index >> 3;
+                    let pos = index & 7;
+                    let q = old as usize;
+                    debug_assert_eq!(q, self.neighbor(c, pos & 3));
                     debug_assert!(c < self.edge.len() && q < self.edge.len());
                     unsafe {
-                        *self.edge.get_unchecked_mut(c) &= !(bit(d) << shift);
-                        *self.edge.get_unchecked_mut(q) &= !(bit(opposite(d)) << shift);
+                        *self.edge.get_unchecked_mut(c) &= !bit(pos);
+                        *self.edge.get_unchecked_mut(q) &= !bit(pos ^ 2);
                     }
                     for v in [self.state(c), self.state(q)] {
                         if RECHECK && active(v) {
@@ -932,7 +935,7 @@ impl<C: CutState> Board<C> {
                 }
                 CURSOR => self.cursor = old,
                 #[cfg(feature = "rim-owners")]
-                8 => self.rim_owner[index] = old as u8,
+                RIM_OWNER => self.rim_owner[index] = old as u8,
                 _ => unreachable!(),
             }
         }
@@ -973,7 +976,7 @@ impl<C: CutState> Board<C> {
         {
             self.stats.rows[self.stats.current].walls += 1;
         }
-        self.log(WALL_EDGE, c * 4 + d, 0);
+        self.log(EDGE_BIT, c * 8 + 4 + d, q as u16);
         debug_assert!(c < self.edge.len() && q < self.edge.len());
         unsafe { *self.edge.get_unchecked_mut(c) = e | (m << 4) };
         unsafe { *self.edge.get_unchecked_mut(q) |= r << 4 };
@@ -1009,7 +1012,7 @@ impl<C: CutState> Board<C> {
         if !choice {
             self.stats.rows[self.stats.current].lines += 1;
         }
-        self.log(LINE_EDGE, c * 4 + d, 0);
+        self.log(EDGE_BIT, c * 8 + d, q as u16);
         debug_assert!(c < self.edge.len() && q < self.edge.len());
         unsafe { *self.edge.get_unchecked_mut(c) = e | m };
         unsafe { *self.edge.get_unchecked_mut(q) |= r };
@@ -3375,7 +3378,7 @@ mod tests {
                 b.trail
                     .iter()
                     .filter(|&&entry| {
-                        entry & 15 == LABEL as u32 && ((entry >> 16) & 0x7fff) as usize == q
+                        entry & 7 == LABEL as u32 && (entry >> 16) as usize == q
                     })
                     .count(),
                 1
@@ -3384,7 +3387,7 @@ mod tests {
         assert_eq!(
             b.trail
                 .iter()
-                .filter(|&&entry| entry & 15 == END as u32)
+                .filter(|&&entry| entry & 7 == END as u32)
                 .count(),
             1
         );
@@ -3598,8 +3601,8 @@ mod tests {
             assert_eq!(b.edges(c), 0xf0);
             let closed: Vec<_> = b.trail[checkpoint..]
                 .iter()
-                .filter(|&&e| (e & 15) == WALL_EDGE as u32)
-                .map(|&e| (e >> 16) as usize)
+                .filter(|&&e| (e & 7) == EDGE_BIT as u32 && (e >> 16) & 4 != 0)
+                .map(|&e| ((e >> 19) * 4 + ((e >> 16) & 3)) as usize)
                 .collect();
             let expected: Vec<_> = (0..4)
                 .filter(|&d| mask & bit(d) == 0)
@@ -3853,6 +3856,32 @@ mod tests {
         b.end_pos[1] = 7;
         b.rollback_to(0);
         assert_eq!(b.end_pos[1], 4355);
+    }
+    #[test]
+    fn undo_edges_near_the_last_cell_of_a_maximum_board() {
+        let mut p = Puzzle { width: 64, height: 64, pairs: 1, cells: vec![0; 4096] };
+        p.cells[0] = 1;
+        p.cells[1] = 1;
+        for d in 0..4 {
+            for line in [false, true] {
+                let mut b = Board::<NoCut>::new_unseeded(&p);
+                let c = cell(&b, 63, 63);
+                let q = b.neighbor(c, d);
+                assert!(q >= 4096);
+                let before = b.edge.clone();
+                let checkpoint = b.trail.len();
+                if line {
+                    b.set_line(c, d);
+                } else {
+                    b.set_noline(c, d);
+                }
+                let shift = if line { 0 } else { 4 };
+                assert_ne!(b.edges(c) & (bit(d) << shift), 0);
+                assert_ne!(b.edges(q) & (bit(opposite(d)) << shift), 0);
+                b.rollback_to(checkpoint);
+                assert_eq!(b.edge, before);
+            }
+        }
     }
     #[test]
     fn maximum_dimensions_and_thirteen_bit_end_positions() {
