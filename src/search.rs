@@ -75,6 +75,26 @@ const RIM_OWNER: u16 = 5;
 // Edge records store c * 8 + bit position in the index, and q in the
 // old-value field. The reverse side always flips bit 1 of the position.
 const EDGE_BIT: u16 = 7;
+
+// Decode only non-edge records here. Keep reserved tags invalid even
+// when the optional owner trail is disabled.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum OtherUndo {
+    Edge = EDGE as u8,
+    Label = LABEL as u8,
+    End = END as u8,
+    Done = DONE as u8,
+    Cursor = CURSOR as u8,
+    RimOwner = 5,
+    Invalid = 6,
+}
+impl OtherUndo {
+    const BY_TAG: [Self; 8] = [
+        Self::Edge, Self::Label, Self::End, Self::Done, Self::Cursor,
+        Self::RimOwner, Self::Invalid, Self::Invalid,
+    ];
+}
 fn bit(d: usize) -> u8 {
     1 << d
 }
@@ -877,8 +897,25 @@ impl<C: CutState> Board<C> {
             let kind = (e & 7) as u16;
             let index = (e >> 16) as usize;
             let old = (e as u16) >> 3;
-            match kind {
-                EDGE => {
+            if kind == EDGE_BIT {
+                let c = index >> 3;
+                let pos = index & 7;
+                let q = old as usize;
+                debug_assert_eq!(q, self.neighbor(c, pos & 3));
+                debug_assert!(c < self.edge.len() && q < self.edge.len());
+                unsafe {
+                    *self.edge.get_unchecked_mut(c) &= !bit(pos);
+                    *self.edge.get_unchecked_mut(q) &= !bit(pos ^ 2);
+                }
+                for v in [self.state(c), self.state(q)] {
+                    if RECHECK && active(v) {
+                        Self::mark_dirty(&mut self.dirty, &mut self.dirty_pairs, v);
+                    }
+                }
+                continue;
+            }
+            match OtherUndo::BY_TAG[kind as usize] {
+                OtherUndo::Edge => {
                     debug_assert!(index < self.edge.len());
                     unsafe {
                         *self.edge.get_unchecked_mut(index) = old as u8;
@@ -888,23 +925,7 @@ impl<C: CutState> Board<C> {
                         Self::mark_dirty(&mut self.dirty, &mut self.dirty_pairs, id);
                     }
                 }
-                EDGE_BIT => {
-                    let c = index >> 3;
-                    let pos = index & 7;
-                    let q = old as usize;
-                    debug_assert_eq!(q, self.neighbor(c, pos & 3));
-                    debug_assert!(c < self.edge.len() && q < self.edge.len());
-                    unsafe {
-                        *self.edge.get_unchecked_mut(c) &= !bit(pos);
-                        *self.edge.get_unchecked_mut(q) &= !bit(pos ^ 2);
-                    }
-                    for v in [self.state(c), self.state(q)] {
-                        if RECHECK && active(v) {
-                            Self::mark_dirty(&mut self.dirty, &mut self.dirty_pairs, v);
-                        }
-                    }
-                }
-                LABEL => {
+                OtherUndo::Label => {
                     debug_assert!(index < self.label.len());
                     unsafe {
                         *self.label.get_unchecked_mut(index) = old;
@@ -913,7 +934,7 @@ impl<C: CutState> Board<C> {
                         Self::mark_dirty(&mut self.dirty, &mut self.dirty_pairs, old);
                     }
                 }
-                END => {
+                OtherUndo::End => {
                     debug_assert!(index < self.end_pos.len());
                     unsafe {
                         *self.end_pos.get_unchecked_mut(index) = old;
@@ -922,7 +943,7 @@ impl<C: CutState> Board<C> {
                         Self::mark_dirty(&mut self.dirty, &mut self.dirty_pairs, index as u16);
                     }
                 }
-                DONE => {
+                OtherUndo::Done => {
                     debug_assert!(index < self.done.len());
                     unsafe {
                         self.remaining += (*self.done.get_unchecked(index) - old as u8) as usize;
@@ -933,10 +954,12 @@ impl<C: CutState> Board<C> {
                         Self::mark_dirty(&mut self.dirty, &mut self.dirty_pairs, (index | 256) as u16);
                     }
                 }
-                CURSOR => self.cursor = old,
+                OtherUndo::Cursor => self.cursor = old,
                 #[cfg(feature = "rim-owners")]
-                RIM_OWNER => self.rim_owner[index] = old as u8,
-                _ => unreachable!(),
+                OtherUndo::RimOwner => self.rim_owner[index] = old as u8,
+                #[cfg(not(feature = "rim-owners"))]
+                OtherUndo::RimOwner => unreachable!(),
+                OtherUndo::Invalid => unreachable!(),
             }
         }
         self.trail.truncate(checkpoint);
