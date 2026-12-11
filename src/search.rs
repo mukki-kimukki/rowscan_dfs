@@ -817,9 +817,12 @@ impl<C: CutState> Board<C> {
         }
     }
     fn dirty_end(&mut self, id: u16) {
+        Self::mark_dirty(&mut self.dirty, &mut self.dirty_pairs, id);
+    }
+    fn mark_dirty(flags: &mut [u8; 512], pairs: &mut u64, id: u16) {
         debug_assert!(active(id) && (id & 255) <= 254);
-        self.dirty[id as usize] = 15;
-        self.dirty_pairs |= 1u64 << (id & 63);
+        flags[id as usize] = 15;
+        *pairs |= 1u64 << (id & 63);
     }
     fn put_end(&mut self, id: u16, c: usize) {
         self.log(END, id as usize, self.end_pos[id as usize]);
@@ -865,8 +868,9 @@ impl<C: CutState> Board<C> {
         {
             self.moved_ends.pop();
         }
-        while self.trail.len() > checkpoint {
-            let e = self.trail.pop().unwrap();
+        // Restoration never appends to the trail. Keep its length stable
+        // until the whole suffix has been replayed in reverse.
+        for &e in self.trail[checkpoint..].iter().rev() {
             let kind = (e & 15) as u16;
             let index = ((e >> 16) & 0x7fff) as usize;
             let old = (((e >> 4) & 0xfff) | ((e >> 31) << 12)) as u16;
@@ -878,7 +882,7 @@ impl<C: CutState> Board<C> {
                     }
                     let id = self.state(index);
                     if RECHECK && active(id) {
-                        self.dirty_end(id);
+                        Self::mark_dirty(&mut self.dirty, &mut self.dirty_pairs, id);
                     }
                 }
                 LINE_EDGE | WALL_EDGE => {
@@ -893,7 +897,7 @@ impl<C: CutState> Board<C> {
                     }
                     for v in [self.state(c), self.state(q)] {
                         if RECHECK && active(v) {
-                            self.dirty_end(v);
+                            Self::mark_dirty(&mut self.dirty, &mut self.dirty_pairs, v);
                         }
                     }
                 }
@@ -903,7 +907,7 @@ impl<C: CutState> Board<C> {
                         *self.label.get_unchecked_mut(index) = old;
                     }
                     if RECHECK && active(old) {
-                        self.dirty_end(old);
+                        Self::mark_dirty(&mut self.dirty, &mut self.dirty_pairs, old);
                     }
                 }
                 END => {
@@ -912,7 +916,7 @@ impl<C: CutState> Board<C> {
                         *self.end_pos.get_unchecked_mut(index) = old;
                     }
                     if RECHECK {
-                        self.dirty_end(index as u16);
+                        Self::mark_dirty(&mut self.dirty, &mut self.dirty_pairs, index as u16);
                     }
                 }
                 DONE => {
@@ -922,8 +926,8 @@ impl<C: CutState> Board<C> {
                         *self.done.get_unchecked_mut(index) = old as u8;
                     }
                     if RECHECK {
-                        self.dirty_end(index as u16);
-                        self.dirty_end((index | 256) as u16);
+                        Self::mark_dirty(&mut self.dirty, &mut self.dirty_pairs, index as u16);
+                        Self::mark_dirty(&mut self.dirty, &mut self.dirty_pairs, (index | 256) as u16);
                     }
                 }
                 CURSOR => self.cursor = old,
@@ -932,6 +936,7 @@ impl<C: CutState> Board<C> {
                 _ => unreachable!(),
             }
         }
+        self.trail.truncate(checkpoint);
         // Consumed entries cleared their flags when popped. Only pending
         // entries can still be marked when propagation fails.
         for &c in &self.queue[self.queue_head..] {
