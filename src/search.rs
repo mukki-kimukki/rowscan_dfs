@@ -910,7 +910,9 @@ impl<C: CutState> Board<C> {
         // writes do not change either degree, so reuse the incident-cell gates.
         let c_one = self.shared.clue[c] == 0 && (self.edges(c) & 15).is_power_of_two();
         let q_one = self.shared.clue[q] == 0 && (self.edges(q) & 15).is_power_of_two();
-        // Saturated ends need no degree work. Leave existing FIFO entries alone.
+        // Only a blank receiving its first line can still need degree work.
+        // Saturation closes the other sides immediately. Keep any pending
+        // entry in place so the remaining work retains its FIFO order.
         if c_one {
             self.enqueue(c);
         }
@@ -976,6 +978,8 @@ impl<C: CutState> Board<C> {
         while free != 0 {
             let d = free.trailing_zeros() as usize;
             free &= free - 1;
+            // The origin is already saturated. The opposite cell still needs
+            // its notification, and both ends still participate in G1.
             self.close_side::<false>(c, d);
         }
     }
@@ -1459,7 +1463,9 @@ impl<C: CutState> Board<C> {
         }
     }
     }
-    // Only materialize the originating cell for requeue when a C rule fires.
+    // Keep classification inline, but isolate both actions that can requeue c.
+    // Inlining these on x86-64 caused a second copy of the cell index to be
+    // spilled on every queue pop, even when no zero-cell rule fired.
     #[cfg_attr(target_arch = "x86_64", inline(never))]
     fn close_zero_side(&mut self, c: usize, d: usize) {
         self.set_noline(c, d);
@@ -2368,6 +2374,67 @@ mod tests {
     }
 
     #[test]
+    fn saturation_keeps_pending_work_and_allows_retry_after_failure() {
+        for clue in [false, true] {
+            let mut b = if clue {
+                board(&[".....", ".....", "..1..", ".....", "....1"])
+            } else {
+                board(&["1....", ".....", ".....", ".....", "....1"])
+            };
+            let c = cell(&b, 3, 3);
+            if !clue {
+                raw_line(&mut b, c, U);
+            }
+            quiet(&mut b);
+            let q = b.neighbor(c, D);
+            let right = b.neighbor(c, R);
+            let left = b.neighbor(c, L);
+            let before = (b.edge.clone(), b.label.clone(), b.end_pos.clone());
+            let checkpoint = b.trail.len();
+            for pending in [false, true, false] {
+                let mut expected = Vec::new();
+                if pending {
+                    b.enqueue(c);
+                    b.enqueue(right);
+                    expected.extend([c, right]);
+                }
+                expected.push(q);
+                if clue {
+                    expected.push(b.neighbor(c, U));
+                }
+                if !pending {
+                    expected.push(right);
+                }
+                expected.push(left);
+
+                b.set_line(c, D);
+                assert!(b.consistent);
+                assert_eq!(b.free(c), 0);
+                assert_eq!(b.in_queue[c], pending);
+                assert_eq!(b.edges(q) & 15, bit(U));
+                let queued: Vec<_> = b.queue.iter().map(|&v| v as usize).collect();
+                // Endpoint deductions may append more work after saturation.
+                assert!(queued.starts_with(&expected), "{queued:?} vs {expected:?}");
+                for v in expected {
+                    assert_eq!(queued.iter().filter(|&&item| item == v).count(), 1);
+                    assert!(b.in_queue[v]);
+                }
+
+                // Contradict a side closed by saturation before draining the queue.
+                b.set_line(c, L);
+                assert!(!b.consistent);
+                b.rollback_to(checkpoint);
+                assert!(b.consistent && b.queue.is_empty());
+                assert_eq!(b.queue_head, 0);
+                assert!(b.in_queue.iter().all(|&flag| !flag));
+                assert_eq!(b.edge, before.0);
+                assert_eq!(b.label, before.1);
+                assert_eq!(b.end_pos, before.2);
+            }
+        }
+    }
+
+    #[test]
     fn cut_recomputation_matches_axis_reference_through_search_and_undo() {
         let p = Puzzle::parse(include_str!("../reference/ex1.txt")).unwrap();
         for k in 0..8 {
@@ -2844,12 +2911,15 @@ mod tests {
             b.make_unused(c);
             assert!(b.consistent);
             assert_eq!(b.edges(c), 0xf0);
-            let closed: Vec<_> = b.trail[checkpoint..].iter()
+            let closed: Vec<_> = b.trail[checkpoint..]
+                .iter()
                 .filter(|&&e| (e & 15) == WALL_EDGE as u32)
                 .map(|&e| (e >> 16) as usize)
                 .collect();
-            let expected: Vec<_> = (0..4).filter(|&d| mask & bit(d) == 0)
-                .map(|d| c * 4 + d).collect();
+            let expected: Vec<_> = (0..4)
+                .filter(|&d| mask & bit(d) == 0)
+                .map(|d| c * 4 + d)
+                .collect();
             assert_eq!(closed, expected);
             b.rollback_to(checkpoint);
             assert_eq!(b.edges(c), mask << 4);
