@@ -2246,6 +2246,9 @@ impl<C: CutState> Board<C> {
         }
         self.contacts.clear();
         let (mut c, mut d) = (start, side);
+        // The next facing label is already tested by the contour step.
+        let mut q = self.neighbor(c, d);
+        let mut id = self.state(q);
         // Clockwise contour of the union of unit squares with state zero.
         // Concave corners step diagonally; holes form independent contours.
         loop {
@@ -2263,8 +2266,8 @@ impl<C: CutState> Board<C> {
             {
                 self.stats.contour_cells += 1;
             }
-            let q = self.neighbor(c, d);
-            let id = self.state(q);
+            debug_assert_eq!(q, self.neighbor(c, d));
+            debug_assert_eq!(id, self.state(q));
             let into = opposite(d);
             debug_assert_ne!(id, 0); // The side being traced faces an occupied cell.
             if id & INSIDE == 0 && self.edges(q) & (bit(into) << 4) == 0 {
@@ -2279,14 +2282,22 @@ impl<C: CutState> Board<C> {
             }
             let t = (d + 1) & 3;
             let n = self.neighbor(c, t);
-            if self.state(n) != 0 {
+            let next = self.state(n);
+            if next != 0 {
                 d = t;
+                q = n;
+                id = next;
             } else {
                 c = n;
                 let n = self.neighbor(c, d);
-                if self.state(n) == 0 {
+                let across = self.state(n);
+                if across == 0 {
+                    // A concave turn still faces the same occupied square.
                     c = n;
                     d = opposite(t);
+                } else {
+                    q = n;
+                    id = across;
                 }
             }
             if c == start && d == side {
