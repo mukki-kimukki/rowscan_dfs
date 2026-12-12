@@ -1231,6 +1231,22 @@ impl<C: CutState> Board<C> {
                     }
                 }
             }
+            // These rays leave q and never inspect q itself. Keep only the
+            // result live across the claim, and report failure in the old order.
+            let mut blocked = false;
+            // W3: K. Unknown vertices terminate an unused-cell ray.
+            while walls != 0 {
+                let side = walls.trailing_zeros() as usize;
+                walls &= walls - 1;
+                let mut n = self.neighbor(q, side);
+                while self.shared.clue[n] != WALL && self.state(n) == WALL {
+                    n = self.neighbor(n, side);
+                }
+                if self.state(n) != WALL && self.state(n) != 0 && self.state(n) & 255 == id & 255 {
+                    blocked = true;
+                    break;
+                }
+            }
             let forward = (self.edges(q) & 15) & !bit(opposite(d));
             // Claim an anonymous straight run once. Intermediate cells never
             // become observable active ends; only the terminal end can extend.
@@ -1242,18 +1258,9 @@ impl<C: CutState> Board<C> {
                     self.moved_ends.push((self.trail.len(), id));
                 }
             }
-            // W3: K. Unknown vertices terminate an unused-cell ray.
-            while walls != 0 {
-                let side = walls.trailing_zeros() as usize;
-                walls &= walls - 1;
-                let mut n = self.neighbor(q, side);
-                while self.shared.clue[n] != WALL && self.state(n) == WALL {
-                    n = self.neighbor(n, side);
-                }
-                if self.state(n) != WALL && self.state(n) != 0 && self.state(n) & 255 == id & 255 {
-                    self.fail_site(8);
-                    return;
-                }
+            if blocked {
+                self.fail_site(8);
+                return;
             }
             if forward == 0 {
                 if active(self.state(q)) {
