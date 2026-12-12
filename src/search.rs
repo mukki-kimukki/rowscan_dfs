@@ -336,6 +336,7 @@ struct Shared {
     stride: usize,
     offsets: [isize; 4],
     clue: Vec<u16>,
+    mate_near: Vec<bool>,
     contact_starts: Vec<usize>,
     wedge: Vec<[u16; 4]>,
     southeast: Vec<bool>,
@@ -537,6 +538,10 @@ impl Shared {
             stride,
             offsets: [-(stride as isize), 1, stride as isize, -1],
             clue: vec![WALL; n],
+            // Same padded distances as the E2/E3 recheck, including row wrap.
+            mate_near: (0..n)
+                .map(|d| d <= 2 || d.abs_diff(stride) <= 1 || d == 2 * stride)
+                .collect(),
             contact_starts: Vec::new(),
             wedge: vec![[0; 4]; shortcut_cells],
             southeast: vec![false; shortcut_cells],
@@ -1179,7 +1184,6 @@ impl<C: CutState> Board<C> {
         }
         // W1: D. Claim an anonymous segment by walking it, without union-find.
         let mate_start = self.end_pos[(id ^ 256) as usize] as usize;
-        let stride = self.shared.stride;
         let mut mate_changed = false;
         self.put_label(c, id | INSIDE);
         loop {
@@ -1189,9 +1193,7 @@ impl<C: CutState> Board<C> {
             let distance = c.abs_diff(mate_start);
             // E2 sees adjacent claims; E3 sees new interiors at distance two.
             // Padded row offsets may admit harmless extra checks, never omit one.
-            mate_changed |= distance <= 2
-                || (distance >= stride - 1 && distance <= stride + 1)
-                || distance == 2 * stride;
+            mate_changed |= self.shared.mate_near[distance];
             let q = self.neighbor(c, d);
             let v = self.state(q);
             if v != 0 {
